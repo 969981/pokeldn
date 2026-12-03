@@ -123,6 +123,16 @@ static partial class Program
             return null;
         }
 
+        // Gen 3 cartridges differ on Deoxys's base stats (FR Attack, LG Defense, E Speed, RS Normal).
+        static IPersonalTable PersonalFor(Game game, GameVersion version) => version switch
+        {
+            FR => PersonalTable.FR,
+            LG => PersonalTable.LG,
+            E => PersonalTable.E,
+            R or S => PersonalTable.RS,
+            _ => game.Table,
+        };
+
         // The encounters a build tries: per version wild slots, static encounters, trades, eggs; Mystery Gifts last, as an
         // event's fixed PID makes a new-PID offer illegal. PKHeX lists eggs first; each kind is cut at 80 on its own
         // (docs/architecture.md, Encounter order).
@@ -291,8 +301,8 @@ static partial class Program
             var form = checked((byte)((int?)request["form"] ?? first));
             if (!game.Table.IsPresentInGame(species, form))
                 form = first;
-            var detail = game.Table.GetFormEntry(species, form);
             var (versions, trainer) = Trainer(game, request);
+            var detail = PersonalFor(game, versions[0]).GetFormEntry(species, form);
             // A ball is listed when PKHeX permits it for at least one encounter of the species.
             var blank = game.Blank();
             blank.Species = species;
@@ -804,6 +814,56 @@ static partial class Program
                && la.Results.All(r => r.Valid || r.Result == LegalityCheckResultCode.TransferTrackerMissing)
                && la.Info.Moves.All(m => m.Valid) && la.Info.Relearn.All(m => m.Valid);
 
+        // A name a game refuses on an otherwise legal Pokemon (a Pokemon GO username past the OT limit
+        // [Legal.GetMaxLengthOT, TrainerNameVerifier]) is cut to the longest form PKHeX accepts; the nickname goes back
+        // to the species name. Changed in place only when that makes it legal (docs/gui.md, Names a game refuses).
+        JsonArray RepairNames(PKM pk, LegalityAnalysis la)
+        {
+            var notes = new JsonArray();
+            // A wrong name can also make PKHeX match another encounter, so the other results are judged after the cut.
+            var bad = la.Results.Where(r => !r.Valid).ToArray();
+            if (Accepted(pk, la) || !la.Parsed
+                || !bad.Any(r => r.Identifier is CheckIdentifier.Trainer or CheckIdentifier.Nickname))
+                return notes;
+            var generation = la.EncounterOriginal.Generation;
+            var (ot, nickname, nicknamed) = (pk.OriginalTrainerName, pk.Nickname, pk.IsNicknamed);
+            var otTrash = pk.OriginalTrainerTrash.ToArray();
+            var nickTrash = pk.NicknameTrash.ToArray();
+            if (bad.Any(r => r.Identifier == CheckIdentifier.Trainer))
+            {
+                var max = Legal.GetMaxLengthOT(generation, (LanguageID)pk.Language);
+                var cut = ot.Length > max ? ot[..max] : ot;
+                var digits = TrainerNameVerifier.GetMaxNumberCount(generation);
+                if (TrainerNameVerifier.ContainsTooManyNumbers(cut, generation))
+                {
+                    var kept = 0;
+                    cut = string.Concat(cut.Where(c => !char.IsNumber(c) || kept++ < digits));
+                }
+                if (cut.Length > 0 && cut != ot)
+                {
+                    pk.OriginalTrainerTrash.Clear();
+                    pk.OriginalTrainerName = cut;
+                    notes.Add((JsonNode?)(cut.Count(char.IsNumber) < ot[..Math.Min(ot.Length, max)].Count(char.IsNumber)
+                        ? $"Its original trainer name {ot} became {cut}: the game takes at most {max} characters and {digits} digits."
+                        : $"Its original trainer name {ot} became {cut}: the game takes at most {max} characters."));
+                }
+            }
+            if (nicknamed && bad.Any(r => r.Identifier == CheckIdentifier.Nickname))
+            {
+                pk.NicknameTrash.Clear();
+                pk.ClearNickname();
+                notes.Add((JsonNode?)$"Its nickname {nickname} went back to {pk.Nickname}: the game would not take it.");
+            }
+            pk.RefreshChecksum();
+            if (notes.Count > 0 && Accepted(pk, new LegalityAnalysis(pk)))
+                return notes;
+            otTrash.CopyTo(pk.OriginalTrainerTrash);
+            nickTrash.CopyTo(pk.NicknameTrash);
+            pk.IsNicknamed = nicknamed;
+            pk.RefreshChecksum();
+            return [];
+        }
+
         ulong MadeTracker(ulong tracker)
         {
             madeTrackers.Add(tracker);
@@ -1200,6 +1260,8 @@ static partial class Program
                         default: throw new ArgumentException($"Unsupported edit {name}.");
                     }
                 }
+            pk.RefreshChecksum();
+            var repaired = (bool?)request["repair"] == true ? RepairNames(pk, new LegalityAnalysis(pk)) : [];
             if ((bool?)request["fresh"] == true)
             {
                 var (pid, ec) = (pk.PID, pk.EncryptionConstant);
@@ -1226,6 +1288,8 @@ static partial class Program
             var reply = Describe(game, pk, new LegalityAnalysis(pk));
             if (note is not null)
                 reply["note"] = note;
+            if (repaired.Count > 0)
+                reply["repaired"] = repaired;
             return reply;
         }
 
@@ -1390,7 +1454,12 @@ static partial class Program
             source.RefreshChecksum();
             // HOME's games replace moves a game lacks; a move its own game never allowed is no such move.
             if (!allowIllegal && new LegalityAnalysis(source) is { Valid: false } own)
-                throw new InvalidDataException(Plain(own));
+            {
+                foreach (var note in RepairNames(source, own))
+                    notes.Add((JsonNode?)note!.GetValue<string>());
+                if (new LegalityAnalysis(source) is { Valid: false } still)
+                    throw new InvalidDataException(Plain(still));
+            }
             return notes;
         }
 
@@ -1404,7 +1473,10 @@ static partial class Program
                 if (source.GetType() == game.Blank().GetType())
                 {
                     var la = new LegalityAnalysis(source);
-                    return Accepted(source, la) || allowIllegal ? (key, source, la, []) : throw new InvalidDataException(Plain(la));
+                    var repaired = allowIllegal ? [] : RepairNames(source, la);
+                    if (repaired.Count > 0)
+                        la = new LegalityAnalysis(source);
+                    return Accepted(source, la) || allowIllegal ? (key, source, la, repaired) : throw new InvalidDataException(Plain(la));
                 }
             var notes = WayIn(source);
             var refusals = new List<string>();
@@ -1530,6 +1602,9 @@ static partial class Program
                 }
                 // A set that names no form takes the game's own: "Zorua" in Legends Arceus is the Hisuian one.
                 var form = set.Form == 0 && set.FormName.Length == 0 ? FirstForm(game, species) ?? 0 : set.Form;
+                // Gen 3 PK3 has no form byte for Deoxys; its form follows the cartridge (FR/LG/E/RS).
+                if (game.Context == EntityContext.Gen3 && species == (ushort)PKHeX.Core.Species.Deoxys && form <= 3)
+                    form = 0;
                 if (!game.Table.IsPresentInGame(species, form))
                 {
                     errors.Add((JsonNode?)(FirstForm(game, species) is not null

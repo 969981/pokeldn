@@ -20,6 +20,7 @@ from pokeldn.app.catalog import Field, Game, Tool, activities, activity_of
 from pokeldn.app.introspect import flags_of
 from pokeldn.app.paths import SESSION
 from pokeldn.app.settings import VERSIONS as VERSIONS_OF
+from pokeldn.app.sprite_forms import display_form
 from gui.views.settings import TRAINER_GAMES
 from gui.views.event_gifts import EventGiftPicker
 from gui.views.pokemon import NAME_LISTS, VERSIONS, LinkCodePicker, NamePicker, OfferQueue, PokemonPicker
@@ -48,6 +49,11 @@ REWARD_DEN_KEYS = ("--raid-boss", "--raid-gigantamax")   # a Max Raid's den foll
 RAID_CONTEXT = {"--raid-version": ("version", "violet"), "--raid-map": ("map_name", "paldea"),
                 "--raid-progress": ("progress", "4star"), "--raid-content": ("content", "standard")}
 ADVANCED_NOTE = tr('games.the_tested_defaults_work_for_most_players_change_these__1815f2', 'Overrides the Basic tab.')
+
+
+def version_field(tool: Tool) -> Field | None:
+    """The launcher's --version; the "Your game" row at the top is its only picker."""
+    return next((f for f in tool.fields if f.key == "--version"), None)
 
 
 def tool_role(tool: Tool) -> str:
@@ -328,6 +334,7 @@ class GamesView:
         if tool is not self.tool:
             self.tab, self.search = "basic", ""
         self.game, self.tool = game, tool
+        self.sync_version()
         row = (game.key, activity_of(game, tool).key)
         self.last[row] = tool.key
         self.chosen.setdefault(row, {}).update(tool.variant)
@@ -400,12 +407,17 @@ class GamesView:
                              lambda option, a=name: self.select(self.game, activity.pick(
                                  self.chosen[(self.game.key, activity.key)], a, option)))
                 for name, axis, options in activity.axes(self.tool)]
-        settings = self.app.settings
-        if settings.split(self.game.key):     # two saves of one game: which one this run trades with
+        settings, field = self.app.settings, self.version_field()
+        # The version the launcher runs as, or with two saves of one game, the one this run trades with.
+        if field is not None:
+            choices = [(key, name, "gamepad") for key, name in field.choices]
+        elif settings.split(self.game.key):
             names = dict(TRAINER_GAMES)
-            rows.append(t.choice_row(tr('games.your_game', 'Your game'),
-                                     [(key, names[key], "gamepad") for key, _ in VERSIONS_OF[self.game.key]],
-                                     settings.version(self.game.key), self._played))
+            choices = [(key, names[key], "gamepad") for key, _ in VERSIONS_OF[self.game.key]]
+        else:
+            choices = []
+        if choices:
+            rows.append(t.choice_row(tr('games.your_game', 'Your game'), choices, self.selected_version(), self._played))
         # Side by side while they fit, one under another on a narrow window.
         self.variants.controls = [t.card_box(ft.Row(rows, spacing=24, run_spacing=12, wrap=True, alignment=ft.MainAxisAlignment.CENTER))] if rows else []
         self.variants.visible = bool(rows)
@@ -466,8 +478,9 @@ class GamesView:
     def basic_cards(self) -> list[ft.Control]:
         cards, groups = [], {}
         self.constrain_raid()
+        version = self.version_field()
         for field in self.tool.fields:
-            if field.hidden or not command.applies(field, self.tool, self.values):
+            if field.hidden or field is version or not command.applies(field, self.tool, self.values):
                 continue
             if field.group:
                 if field.group not in groups:
@@ -552,9 +565,25 @@ class GamesView:
         why = command.locked(field, self.tool, self.values) if field.your_ot else ""
         return " ".join(part for part in (field.help, detail, translate(why)) if part)
 
+    def version_field(self) -> Field | None:
+        return version_field(self.tool)
+
+    def sync_version(self) -> None:
+        """One game choice for every tool of a game: the row's pick becomes this tool's --version."""
+        field = self.version_field()
+        picked = self.app.settings.played.get(self.game.key)
+        if field is not None and picked in dict(field.choices):
+            self.values[field.key] = picked
+
+    def selected_version(self) -> str:
+        field = self.version_field()
+        if field is not None:
+            return str(command.value_of(field, self.values) or "")
+        return self.app.settings.version(self.game.key) if self.app.settings.split(self.game.key) else ""
+
     def offer_queue(self, field: Field) -> OfferQueue:
         return OfferQueue(self.app, self.game.key, command.value_of(field, self.values), field.queue,
-                          lambda v: self.set_value(field, v), version=str(self.values.get("--version", "")))
+                          lambda v: self.set_value(field, v), version=self.selected_version())
 
     def input(self, field: Field, grouped: bool = False) -> ft.Control:
         value = command.value_of(field, self.values)
@@ -617,7 +646,7 @@ class GamesView:
             first = command.offers(value)
             return PokemonPicker(self.app, self.game.key, first[0] if first else {},
                                  lambda v: self.set_value(field, v),
-                                 version=str(self.values.get("--version", ""))).control
+                                 version=self.selected_version()).control
         if field.kind == "rewards":
             den = (lambda: command.reward_den(self.tool, self.values)) if self.tool.key in command.SWSH_RAID_HOSTS else None
             self.reward_picker = RewardPicker(self.app, self.game.key, value, lambda v: self.set_value(field, v), den=den)
@@ -679,6 +708,9 @@ class GamesView:
         hidden = {f.option: f for f in self.tool.fields if f.hidden}
         if any(f.kind == "builder" for f in self.tool.fields):   # the Gift card sets these
             owned = gift_builder.owned_flags(self.tool)
+            flags = [f for f in flags if f.option not in owned]
+        if (version := version_field(self.tool)) is not None:     # the "Your game" row sets it
+            owned = set(version.flag) if isinstance(version.flag, tuple) else {version.flag}
             flags = [f for f in flags if f.option not in owned]
         rows = []
         # The settings kept off the Basic tab come first.
@@ -1048,8 +1080,13 @@ class SessionPanel:
 
     def render_offering(self) -> None:
         entries = self.offered_entries()
+        games = getattr(self, "games", None)
+        game = games.game.key if getattr(games, "game", None) is not None else ""
+        version = games.selected_version() if hasattr(games, "selected_version") else ""
         shown = [(int(e.get("species") or 0), bool(e.get("shiny")), e.get("summary", ""),
-                  int(e.get("form_id", e.get("options", {}).get("form", 0)))) for e in entries]
+                  display_form(game, int(e.get("species") or 0),
+                               int(e.get("form_id", e.get("options", {}).get("form", 0))), version))
+                 for e in entries]
         traded = self.skip + self.traded
         if (shown, traded) == self.offered:
             return

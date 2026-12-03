@@ -1125,6 +1125,26 @@ def test_trade_preview_keeps_the_selected_form_when_shiny_changes_and_resets_on_
     assert shown == [(25, False, 9), (25, True, 9), (25, True, 0)]
 
 
+@pytest.mark.parametrize("game,version,expected_form,expected_key", [
+    ("frlg", "firered", 1, 10001),
+    ("frlg", "leafgreen", 2, 10002),
+    ("rse", "emerald", 3, 10003),
+    ("rse", "ruby", 0, 386),
+])
+def test_gen3_deoxys_picker_shows_cartridge_form_sprite(game, version, expected_form, expected_key, tmp_path, monkeypatch):
+    from gui.views import sprites as gui_sprites
+    from pokeldn.app.sprites import SpriteCache
+    from pokeldn.app.sprite_forms import sprite_key
+    monkeypatch.setattr(gui_sprites, "CACHE", SpriteCache(tmp_path, online=False))
+    app = SimpleNamespace(settings=SimpleNamespace(sprites=False), ui=lambda fn: None)
+    picker = pokemon.PokemonPicker(app, game, {"species": 386}, lambda v: None, version=version)
+    shown = []
+    picker.sprite.show = lambda species, shiny, **kw: shown.append((species, kw["form"]))
+    picker.show_sprite(update=False)
+    assert shown == [(386, expected_form)]
+    assert sprite_key(386, expected_form) == expected_key
+
+
 def test_gift_form_replies_cannot_change_another_editor_or_a_newer_request(monkeypatch):
     from gui.views import gifts as view_module
     from pokeldn.swsh import gift_builder
@@ -2510,6 +2530,44 @@ def test_the_games_page_builds_and_redraws_on_a_real_view(monkeypatch, tmp_path)
                          board_status=lambda *a, **k: status))
     view.render_body()
     view.render_body()
+
+
+def test_your_game_is_the_one_frlg_version_the_launcher_builder_and_sprite_take(monkeypatch):
+    """Trade (Host) kept its own Version field at the bottom, apart from Your game at the top: a player who
+    picked LeafGreen above built and sent with FireRed below, and saw Deoxys in its Attack Forme."""
+    from gui.app import BoardStatus
+    from pokeldn.app import command
+    from pokeldn.app.settings import Settings
+
+    class App(SimpleNamespace):
+        def __getattr__(self, name):
+            value = [] if name.endswith("listeners") else (lambda *a, **k: None)
+            setattr(self, name, value)
+            return value
+
+    def texts(control):
+        if isinstance(getattr(control, "value", None), str):
+            yield control.value
+        for child in [*(getattr(control, "controls", None) or []), getattr(control, "content", None)]:
+            if isinstance(child, ft.Control):
+                yield from texts(child)
+
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)
+    settings = Settings()
+    view = GamesView(App(settings=settings, page=None, process=None, board_busy=False,
+                         board_status=lambda *a, **k: BoardStatus("missing", "No board", "")))
+    frlg = next(g for g in view.catalog if g.key == "frlg")
+    host, gift = (next(t for t in frlg.tools if t.key == key) for key in ("frlg-trade-host", "frlg-gift"))
+    view.select(frlg, host)
+    assert "Your game" in texts(view.variants)
+    assert "Version" not in texts(view.cards)        # the top row is its only picker
+    view._played("leafgreen")
+    assert view.selected_version() == "leafgreen"
+    args = command.build(host, view.values, view.extra, settings, stamp="x")
+    assert args[args.index("--version") + 1] == "leafgreen"
+    view.select(frlg, gift)                           # one choice for every tool of the game
+    args = command.build(gift, view.values, view.extra, settings, stamp="x")
+    assert args[args.index("--version") + 1] == "leafgreen" and view.selected_version() == "leafgreen"
 
 
 def test_a_new_species_replaces_the_shown_options_with_their_skeleton(monkeypatch):

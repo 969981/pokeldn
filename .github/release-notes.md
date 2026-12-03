@@ -1,11 +1,12 @@
-# pokeldn 0.69.11
+# pokeldn 0.69.15
 
 This desktop app trades with seven Pokemon game families on a Switch or Switch 2
 through an ESP32 radio connected by USB. Nothing is installed on the console.
 
 ## What is new
 
-- The desktop updater hides its title bar and window buttons while it installs an update.
+- A Pokemon refused only for a name, such as a Pokemon GO Pokemon with "OT Name too long", is no longer refused: the name is cut until the game takes it (a too-long original trainer name, more than five digits, or a nickname the game refuses), and the app shows what changed. This covers a dropped file, the bank, a move through HOME and every trade.
+- A refused Pokemon's reasons read without PKHeX's "Invalid:" prefixes.
 
 The radio firmware stays at 1.12.0; the controller firmware stays at 1.3.0.
 

@@ -123,7 +123,8 @@ for line in sys.stdin:
     assert len({row["process"] for row in recorded}) == requests
     assert all(row["request"] == {"cmd": "check", "game": "pla", "fresh": True,
                                   "data": base64.b64encode(REFERENCE_RECORD).decode(),
-                                  "fields": {"ot_name": "HOST"}, "home_tracker": "empty", "allow_illegal": False} for row in recorded)
+                                  "fields": {"ot_name": "HOST"}, "repair": True, "home_tracker": "empty",
+                                  "allow_illegal": False} for row in recorded)
 
 
 @pytest.fixture(scope="module")
@@ -154,6 +155,44 @@ def test_creation_import_and_launcher_preparation_remain_legal(service, game):
     final = service.check_bytes(game, Path(offer).read_bytes())
     assert final["legal"] and final["ot"] == imported["ot"]
     assert "Event" not in built["encounter"]   # Pikachu has wild and egg encounters in every game
+
+
+JAPANESE = dict(TRAINER, ot="GIAN", language=1)
+
+
+def _renamed(service, game, tmp_path, trainer=JAPANESE, options=None, **fields) -> Path:
+    """A legal record given a name its game refuses, as a file the player drops."""
+    built = service.make(game, 133, trainer, options=options)
+    named = service.check_bytes(game, base64.b64decode(built["data"]), fields=fields)
+    assert built["legal"] and not named["legal"]
+    path = tmp_path / f"renamed.{FORMATS[game].lower()}"
+    path.write_bytes(base64.b64decode(named["data"]))
+    return path
+
+
+@pytest.mark.parametrize("game,trainer,options,fields,expect", [
+    # A Japanese-language Pokemon GO record keeps a Latin username of up to 12 characters; the game takes 6.
+    ("lgpe", JAPANESE, {"encounter": "go|GO|133|0|Wild"}, {"ot_name": "xGianPOGO18"}, {"ot": "xGianP"}),
+    *[(game, JAPANESE, None, {"ot_name": "xGianPOGO18"}, {"ot": "xGianP"}) for game in ("sv", "swsh", "bdsp", "pla", "za")],
+    ("sv", dict(TRAINER, ot="GIAN"), None, {"ot_name": "Ash12345678"}, {"ot": "Ash12345"}),   # at most 5 digits
+    ("sv", JAPANESE, None, {"nickname": "Evoliiiiiii"}, {"is_nicknamed": False}),
+])
+def test_a_name_the_game_refuses_is_cut_until_pkhex_accepts_it(service, tmp_path, game, trainer, options, fields, expect):
+    path = _renamed(service, game, tmp_path, trainer, options, **fields)
+    imported = service.import_file(game, str(path))
+    assert imported["legal"] and {k: imported[k] for k in expect} == expect
+    assert len(imported["repaired"]) == 1
+    offer = service.prepare(game, path.read_bytes())    # a launcher's offer is cut the same way
+    assert service.check_bytes(game, offer)["legal"]
+    assert not service.check_bytes(game, path.read_bytes())["legal"]    # nothing is cut unasked
+
+
+def test_a_refused_name_is_cut_on_the_way_through_home(service, tmp_path):
+    path = _renamed(service, "lgpe", tmp_path, options={"encounter": "go|GO|133|0|Wild"}, ot_name="xGianPOGO18")
+    moved = service.import_file("sv", str(path), receiver=dict(TRAINER, language=2))
+    assert moved["legal"] and moved["ot"] == "xGianP" and moved["converted_from"] == "PB7"
+    banked = service.import_records(path.read_bytes(), path.name, {g: TRAINER for g in FORMATS})["pokemon"]
+    assert [(b["ot"], len(b["notes"])) for b in banked] == [("xGianP", 1)]
 
 
 @pytest.mark.parametrize("game", FORMATS)
@@ -1233,3 +1272,16 @@ def test_every_listed_ribbon_stays_legal_through_the_launcher_and_an_unlisted_on
     if game not in ("frlg", "lgpe"):
         assert "RibbonClassic" not in {r["id"] for r in listed}
         assert not service.check(game, built["file"], {"ribbons": {"RibbonClassic": 1}})["legal"]
+
+
+def test_gen3_deoxys_options_base_stats_follow_version_and_showdown_paste_builds(service):
+    assert service.options("frlg", 386, TRAINER, "FR")["base"] == [50, 180, 20, 180, 20, 150]
+    assert service.options("frlg", 386, TRAINER, "LG")["base"] == [50, 70, 160, 70, 160, 90]
+    assert service.options("rse", 386, TRAINER, "E")["base"] == [50, 95, 90, 95, 90, 180]
+    assert service.options("rse", 386, TRAINER, "R")["base"] == [50, 150, 50, 150, 50, 150]
+    for version, text in (("FR", "Deoxys-Attack\n- Psycho Boost"), ("LG", "Deoxys-Defense\n- Iron Defense")):
+        pasted = service.paste("frlg", text, TRAINER, version)
+        assert len(pasted) == 1 and not pasted[0]["errors"]
+        assert "form" not in pasted[0]["options"]
+        built = service.make("frlg", 386, TRAINER, level=pasted[0]["level"], version=version, options=pasted[0]["options"])
+        assert built["legal"], built["report"]
