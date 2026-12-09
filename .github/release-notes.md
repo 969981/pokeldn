@@ -1,13 +1,14 @@
-# pokeldn 0.69.23
+# pokeldn 0.69.24
 
 This desktop app trades with seven Pokemon game families on a Switch or Switch 2
 through an ESP32 radio connected by USB. Nothing is installed on the console.
 
 ## What is new
 
-- Legends Z-A trainers can choose Latin American Spanish as their language in Settings.
+- The ideaspark ESP32 board with a 1.9-inch screen gets its own radio firmware: the Board page offers it as
+  "Wireless, 1.9-inch screen", and the release carries it as `pokeldn-radio-ideaspark19.bin`.
 
-The radio firmware stays at 1.12.0; the controller firmware stays at 1.3.0.
+The radio firmware is 1.13.0; the controller firmware stays at 1.3.0.
 
 pokeldn is an unofficial fan project, not affiliated with Nintendo or The Pokemon Company. It is not
 meant for commercial or promotional use; see the License section of the README.
@@ -27,8 +28,8 @@ Each app includes PKHeX.Core and firmware for classic ESP32, ESP32-S2, ESP32-S3,
 and ESP-IDF are bundled or unnecessary for running the app. Supply your own `prod.keys`.
 The separate `pokeldn-radio*.bin` (wireless; `-ble` for Bluetooth wireless) and `pokeldn-pad*.bin` (controller) files are merged
 firmware images for manual flashing at address `0x0`; the app selects the right image for the
-connected chip; `pokeldn-radio-e32r40t.bin` and `pokeldn-radio-szpi.bin` are for those screen boards.
-`SHA256SUMS` covers all seventeen downloads.
+connected chip; `pokeldn-radio-e32r40t.bin`, `pokeldn-radio-ideaspark19.bin` and `pokeldn-radio-szpi.bin` are for those screen boards.
+`SHA256SUMS` covers all eighteen downloads.
 
 Code signing policy: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
 [SignPath Foundation](https://signpath.org); [what is signed, team roles and privacy](https://decryptu.github.io/pokeldn/code_signing.html).
