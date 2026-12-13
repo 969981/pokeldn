@@ -508,7 +508,7 @@ class GamesView:
                 out.append(t.card(item.label, note, trailing=control))
             elif kind == "field" and item.kind == "switch":
                 out.append(t.card(item.label, None, item.help, trailing=self.input(item)))
-            elif kind == "field" and item.kind == "pokemon" and item.queue > 1 and not item.events:
+            elif kind == "field" and item.kind == "pokemon" and item.queued and not item.events:
                 # "Add a trade" sits under the card, outside it.
                 queue = self.offer_queue(item)
                 queue.card = t.card(item.label, queue.control, self.description(item))
@@ -640,7 +640,7 @@ class GamesView:
 
             return EventGiftPicker(self.app, self.game.key, value, picked,
                                    limit=field.queue).control
-        if field.kind == "pokemon" and field.queue > 1:
+        if field.kind == "pokemon" and field.queued:
             return self.offer_queue(field).control
         if field.kind == "pokemon":
             first = command.offers(value)
@@ -1504,6 +1504,7 @@ class SessionPanel:
 
     def _exited(self, code: int) -> None:
         self.app.ldnd_run_line = None
+        self.board_screen.ended()
         def done():
             self.failure = self.watch.verdict(code, self.stopping) if self.watch else None
             if self.failure is not None or (code and not self.stopping):

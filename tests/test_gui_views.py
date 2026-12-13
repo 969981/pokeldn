@@ -748,7 +748,7 @@ def test_a_runs_progress_lines_draw_a_bar_with_rate_and_time_left_and_stay_out_o
     monkeypatch.setattr(games.time, "monotonic", lambda: next(clock))
     logged = []
     panel = SessionPanel.__new__(SessionPanel)
-    panel.board_screen = types.SimpleNamespace(take=lambda line: False)
+    panel.board_screen = types.SimpleNamespace(take=lambda line: False, ended=lambda: None)
     panel.__dict__.update(app=SimpleNamespace(ui=lambda fn: fn()), log=SimpleNamespace(add=logged.append),
                           transfer=ft.Container(visible=False), rates={}, partner_state=None, traded=0,
                           watch=failure.Watch(False))
@@ -777,7 +777,7 @@ def test_a_runs_panel_lines_are_kept_for_its_plugin_and_drawn_on_its_page(monkey
     (tmp_path / "Updates" / "Game 1.0.2.nsp").write_bytes(b"nsp")
     changed, logged = [], []
     session = SessionPanel.__new__(SessionPanel)
-    session.board_screen = types.SimpleNamespace(take=lambda line: False)
+    session.board_screen = types.SimpleNamespace(take=lambda line: False, ended=lambda: None)
     session.__dict__.update(app=SimpleNamespace(ui=lambda fn: fn()), log=SimpleNamespace(add=logged.append),
                             running_tool=SimpleNamespace(key="updates-tool"),
                             games=SimpleNamespace(plugin_changed=changed.append), watch=failure.Watch(False))
@@ -986,6 +986,56 @@ def test_a_trainer_per_game_edits_only_the_chosen_games_trainer(tmp_path, monkey
     assert saved.own("sv") == {"ot": "Misty", "gender": 0, "language": 2, "tid": 123456, "sid": 4}
     assert (saved.ot, saved.switch_tid, saved.tid) == ("Ash", 3, 1) and "firered" not in saved.game_trainers
     assert saved.ids("sv") == ((4 * 10**6 + 123456) & 0xFFFF, (4 * 10**6 + 123456) >> 16)
+
+
+def test_trainer_switches_heading_to_fallback_and_resets_per_game(tmp_path, monkeypatch):
+    """Settings, Your trainer: manual fields stay visible in both modes, switching to Receiving console
+    changes the sub-section title to Fallback trainer, per-game overrides can be reset, Find mine on a
+    FireRed version key gives the GBA hint, and search finds it."""
+    import flet as ft
+    from gui.views.settings import SettingsView
+    from pokeldn.app import settings as settings_module
+
+    monkeypatch.setattr(settings_module, "PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(ft.BaseControl, "update", lambda self: None)
+    app = SimpleNamespace(settings=settings_module.Settings(ot="Ash", tid=1, sid=2, switch_tid=967295, switch_sid=4294),
+                          update=None, update_state="", update_listeners=[], picker=None, page=None,
+                          ui=lambda fn: fn())
+    view = SettingsView(app)
+
+    def texts():
+        found, stack = [], list(view.column.controls)
+        while stack:
+            control = stack.pop(0)
+            if isinstance(control, ft.Text) and control.value:
+                found.append(control.value)
+            stack += [c for c in (getattr(control, "controls", None) or [getattr(control, "content", None)])
+                      if isinstance(c, ft.Control)]
+        return found
+
+    # Default ("Your trainer"): Trainer profile heading and manual fields are visible.
+    assert "Trainer profile" in texts() and "Fallback trainer" not in texts()
+    assert "Name" in texts() and "ID, Switch games" in texts()
+
+    # Switching to "Receiving console" keeps manual fields visible and changes heading to Fallback trainer.
+    view._receiver_owns("receiver")
+    assert app.settings.receiver_owns is True
+    assert "Fallback trainer" in texts() and "Trainer profile" not in texts()
+    assert "Name" in texts() and "ID, Switch games" in texts()
+
+    # Search still finds the unified card when searching for "receiver".
+    view._search(SimpleNamespace(control=SimpleNamespace(value="receiver")))
+    assert "Your trainer" in texts()
+    view._search(SimpleNamespace(control=SimpleNamespace(value="")))
+
+    # Per-game reset and GBA Find mine message for version key "firered".
+    view._per_game("per_game")
+    app.settings.set_own("firered", "ot", "Red")
+    assert app.settings.has_own("firered")
+    view._reset_trainer_game("firered")
+    assert not app.settings.has_own("firered")
+    view._find_trainer("firered")
+    assert "FireRed or LeafGreen" in view.trainer_state.value
 
 
 def test_the_boost_settings_leave_with_the_last_unticked_boost(monkeypatch):
@@ -1759,24 +1809,21 @@ def test_event_queue_restores_a_single_saved_gift_and_keeps_duplicates_in_trade_
         calls.append(key)
         return dict(GIFT_COPIES[key], file=f"copy-{len(calls)}.pk9")
     monkeypatch.setattr(DISPLAY_SERVICE, "gift_event", make)
-    for name in ("Sprigatito", "Palafin", "Palafin", "Sprigatito", "Palafin"):
+    for name in ("Sprigatito", "Palafin", "Palafin", "Sprigatito", "Palafin", "Sprigatito"):
         gift_tile(control, name).on_click(None)
         run()
-    assert [v["file"] for v in saved[-1]] == ["palafin.pk9", *[f"copy-{n}.pk9" for n in range(1, 6)]]
-    assert "6 of 6 gifts queued, traded in this order · queue full" in gift_texts(control)
-    assert gift_tile(control, "Palafin").disabled
-    gift_tile(control, "Palafin").on_click(None)
-    assert len(calls) == 5
+    assert [v["file"] for v in saved[-1]] == ["palafin.pk9", *[f"copy-{n}.pk9" for n in range(1, 7)]]
+    assert "7 gifts queued, traded in this order" in gift_texts(control)
+    assert not gift_tile(control, "Palafin").disabled
     remove_gift(control, 2)
     assert [v["file"] for v in saved[-1]] == ["palafin.pk9", "copy-1.pk9", "copy-3.pk9",
-                                              "copy-4.pk9", "copy-5.pk9"]
-    assert not gift_tile(control, "Palafin").disabled
+                                              "copy-4.pk9", "copy-5.pk9", "copy-6.pk9"]
     gift_tile(control, "Sprigatito").on_click(None)
     run()
-    assert saved[-1][-1]["file"] == "copy-6.pk9"
-    for _ in range(6):
+    assert saved[-1][-1]["file"] == "copy-7.pk9"
+    for _ in range(7):
         remove_gift(control)
-    assert saved[-1] == [] and "Choose up to 6 gifts; they trade in this order." in gift_texts(control)
+    assert saved[-1] == [] and "Choose gifts; they trade in this order." in gift_texts(control)
 
 
 def test_removing_a_gift_while_another_is_being_made_keeps_the_progress_visible(monkeypatch):
@@ -2249,7 +2296,7 @@ def test_a_failed_trade_run_retries_on_the_offers_it_has_not_traded(tmp_path, mo
         offers.append({"file": str(tmp_path / f"offer{n}.pk8"), "summary": f"Mon {n}", "species": n})
     stored = {"values": {"--offer-file": offers}, "extra": {}}
     panel = SessionPanel.__new__(SessionPanel)
-    panel.board_screen = types.SimpleNamespace(take=lambda line: False)
+    panel.board_screen = types.SimpleNamespace(take=lambda line: False, ended=lambda: None)
     panel.__dict__.update(app=FakeApp(), games=SimpleNamespace(
         values=stored["values"], stored=lambda tool: stored, visible=False, show_run_cards=lambda: None,
         panes=SimpleNamespace(show=lambda *a, **k: None), game=SimpleNamespace(name="game", key="swsh")),
@@ -2587,3 +2634,58 @@ def test_a_new_species_replaces_the_shown_options_with_their_skeleton(monkeypatc
     options.species_changed()
     assert options.body.controls[0].data == WAITING
 
+
+
+def test_the_board_screen_panel_leaves_a_trade_once_the_run_exits():
+    """A run that exits sends no more `[screen] radio` lines: the panel goes idle as the board does (#89)."""
+    from gui.views.board_screen import BoardScreen
+    from pokeldn.app import screen_render
+    from pokeldn.ldn import esp32
+    board = BoardScreen(types.SimpleNamespace(ui=lambda fn: fn()))
+    board.take("[screen] reset")
+    board.take("[screen] cmd " + esp32.display_show_payload("trade", 0, "Sw/Sh", "Pikachu").hex())
+    board.take("[screen] radio 3 1 10 10 0")
+    now = board._now()
+    trading, _ = board.scene.draw(*board.radio, now)
+    board.ended()
+    assert board.radio[:2] == (screen_render.IDLE, 0)
+    after, _ = board.scene.draw(*board.radio, now + 1000)
+    idle = screen_render.Scene()
+    idle.reset()
+    expected, _ = idle.draw(*board.radio, now + 1000)
+    assert after != trading and after == expected
+
+
+def test_every_gui_icon_exists_and_dropdown_chevrons_keep_room():
+    """Every literal icon name in gui/ must exist in gui/assets/icons/, and app_theme zeroes IconButton
+    padding so 34px dropdowns do not crush their 18px trailing chevron to 2px."""
+    import ast
+    from pathlib import Path
+    import flet as ft
+    from gui import theme as t
+
+    root = Path(__file__).resolve().parent.parent / "gui"
+    available = {p.stem for p in (root / "assets" / "icons").glob("*.svg")}
+    missing = []
+    for path in sorted([*root.glob("*.py"), *(root / "views").glob("*.py")]):
+        tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func.attr if isinstance(node.func, ast.Attribute) else (
+                node.func.id if isinstance(node.func, ast.Name) else "")
+            candidates = []
+            if fn in ("pixel_icon", "icon_button") and node.args:
+                candidates.append(node.args[0])
+            elif fn in ("button", "secondary_button") and len(node.args) >= 3:
+                candidates.append(node.args[2])
+            for kw in node.keywords:
+                if kw.arg == "icon":
+                    candidates.append(kw.value)
+            for arg in candidates:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value not in available:
+                    missing.append(f"{path.name}:{node.lineno} {fn}({arg.value!r})")
+    assert missing == []
+    theme = t.app_theme()
+    assert theme.icon_button_theme is not None
+    assert theme.icon_button_theme.style.padding == ft.Padding.all(0)
