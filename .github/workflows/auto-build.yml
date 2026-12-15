@@ -52,7 +52,11 @@ jobs:
           - target: esp32
             file: pokeldn-radio-ble.bin
             ble: true
-          # The desktop packer requires both screen-board firmware variants.
+          # The desktop packer requires all screen-board firmware variants.
+          - target: esp32
+            file: pokeldn-radio-ideaspark19.bin
+            display: IDEASPARK19
+            suffix: '-ideaspark19'
           - target: esp32
             file: pokeldn-radio-e32r40t.bin
             display: E32R40T
@@ -184,6 +188,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: firmware-esp32-e32r40t
+          path: gui/firmware
+      - uses: actions/download-artifact@v8
+        with:
+          name: firmware-esp32-ideaspark19
           path: gui/firmware
       - uses: actions/download-artifact@v8
         with:
