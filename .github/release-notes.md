@@ -1,16 +1,25 @@
-# pokeldn 0.70.4
+# pokeldn 0.71.0
 
 This desktop app trades with seven Pokemon game families on a Switch or Switch 2
 through an ESP32 radio connected by USB. Nothing is installed on the console.
 
 ## What is new
 
-- Sword/Shield Max Raids: **Find by reward** on the raid host's Boss card lists every boss whose den
-  can give an item, by star rating. Picking one sets up the boss and adds the item to the rewards.
-- Legends Z-A and BD/SP trades: the board's screen shows the offered Pokemon as soon as the session
-  starts, as the other games do, instead of a placeholder. Thanks to SJ1133 for the report.
+- The M5Stack StickS3 is supported: its 1.14-inch screen shows each trade, raid lobby and Mystery Gift
+  like the other screen boards, with sounds. The side button turns the sounds off or on, and the front
+  button does what BOOT does elsewhere. Install "Wireless, 1.14-inch screen and speaker" on the Board
+  page. Contributed by beloso.
+- Plugins can bring their own board firmware, for another board or their own screen design (plugin API
+  1.14). It is listed, installed and updated on the Board page like the built-in ones.
+- Installing a screen or Bluetooth firmware from a file no longer ends with "the board runs a different
+  firmware" when the install worked.
+- Mystery Gift – Simulated on Sword/Shield: 79 gifts that were met on the day you made them now carry
+  the day their original distribution opened, such as 22 October 2021 for shiny Zacian and Zamazenta
+  and autumn 2020 for the cap Pikachu. The gift list shows these dates. Gifts sent over local wireless
+  still get the console's own date: the game writes it, and the card has no field for it.
 
-The radio firmware is 1.13.0; the controller firmware stays at 1.3.0.
+The radio firmware is 1.14.0, which changes nothing on the boards already supported; the controller
+firmware stays at 1.3.0.
 
 pokeldn is an unofficial fan project, not affiliated with Nintendo or The Pokemon Company. It is not
 meant for commercial or promotional use; see the License section of the README.
@@ -30,8 +39,8 @@ Each app includes PKHeX.Core and firmware for classic ESP32, ESP32-S2, ESP32-S3,
 and ESP-IDF are bundled or unnecessary for running the app. Supply your own `prod.keys`.
 The separate `pokeldn-radio*.bin` (wireless; `-ble` for Bluetooth wireless) and `pokeldn-pad*.bin` (controller) files are merged
 firmware images for manual flashing at address `0x0`; the app selects the right image for the
-connected chip; `pokeldn-radio-e32r40t.bin`, `pokeldn-radio-ideaspark19.bin` and `pokeldn-radio-szpi.bin` are for those screen boards.
-`SHA256SUMS` covers all eighteen downloads.
+connected chip; `pokeldn-radio-e32r40t.bin`, `pokeldn-radio-ideaspark19.bin`, `pokeldn-radio-szpi.bin` and `pokeldn-radio-sticks3.bin` are for those screen boards.
+`SHA256SUMS` covers all nineteen downloads.
 
 Code signing policy: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
 [SignPath Foundation](https://signpath.org); [what is signed, team roles and privacy](https://decryptu.github.io/pokeldn/code_signing.html).
