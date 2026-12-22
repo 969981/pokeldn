@@ -522,9 +522,10 @@ class RomTransferHostApplication(MysteryGiftHostApplication):
 
     ACTIVITY_NOUN = "ROM transfer"
 
-    def __init__(self, config, *, image, live, boot=True, base=None, **kwargs):
+    def __init__(self, config, *, image, live, boot=True, base=None, patch_librfu=True, **kwargs):
         super().__init__(config, **kwargs)
         self.image, self.live, self.boot, self.base = image, live, boot, base
+        self.patch_librfu = patch_librfu
         self._shown = -1
 
     def _build_plan(self):
@@ -540,7 +541,8 @@ class RomTransferHostApplication(MysteryGiftHostApplication):
     def _build_engine(self, link_player, timing):
         from pokeldn.frlg.gift import rom_transfer
         server = rom_transfer.RomTransferServer(
-            self.image, live=self.live, boot=self.boot, base=self.base, progress=self._progress, log=self.log,
+            self.image, live=self.live, boot=self.boot, base=self.base, patch_librfu=self.patch_librfu,
+            progress=self._progress, log=self.log,
             expect_console=getattr(self.config, "expect_console", None))
         return HostMysteryGiftEngine(server=server, link_player=link_player,
                                      trust_pia=self.config.trust_pia, timing=timing, log=self.log)
@@ -620,7 +622,7 @@ class BadAppleHostApplication(MysteryGiftHostApplication):
 
 
 class Kanto3DHostApplication(MysteryGiftHostApplication):
-    """Stream Kanto 3D to 0x08F40000, install the L+R resident toggle hook, and bind Mom."""
+    """Stream Kanto 3D to 0x08F40000, install its resident V-blank hook, and bind Mom."""
 
     ACTIVITY_NOUN = "Kanto 3D transfer"
 
@@ -645,7 +647,7 @@ class Kanto3DHostApplication(MysteryGiftHostApplication):
 
     def _log_identity(self, link_player):
         blocks = (len(self.payload) + 0xFFF) // 0x1000
-        self.info(f"Kanto 3D: {len(self.payload)} bytes ({blocks} blocks) into 0x08F40000 + L+R hook + Mom trigger.")
+        self.info(f"Kanto 3D: {len(self.payload)} bytes ({blocks} blocks) into 0x08F40000 + resident hook + Mom trigger.")
         _log_advertised_activity(self)
 
     def _hosting_instructions(self):
@@ -659,7 +661,8 @@ class Kanto3DHostApplication(MysteryGiftHostApplication):
         engine = self.session.activity if self.session is not None else None
         outcome = getattr(getattr(engine, "server", None), "outcome", None)
         self.delivery_succeeded = outcome == "ready"
-        print({"ready": "Kanto 3D is loaded! Press R+SELECT anywhere in Kanto (or talk to MOM) to enter 3D.",
+        print({"ready": "Kanto 3D is loaded! In the field: R+B leans the camera, R+SELECT is first person "
+                        "(or talk to MOM), R+START flies.",
                "not-written": "Kanto 3D could not be written. Starting again resumes from "
                               "blocks already on the console.",
                "refused": "Nothing was written: see the log for why."}.get(

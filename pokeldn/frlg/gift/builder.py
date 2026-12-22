@@ -479,13 +479,6 @@ PRESETS = (
            when="Keep your console on Mystery Gift -> Wonder Cards -> Friend while the 56 KiB payload "
                 "transfers (~8 min). Once it saves, talk to Mom in Pallet Town to play Bad Apple!! "
                 "Press SELECT to cycle styles, or B / START to return. Stays loaded until you close the game."),
-    Preset("kanto3d", "Kanto 3D (first-person overworld)", BOOSTS,
-           "Turns any live FireRed/LeafGreen map into a playable first-person 3D raycaster using the "
-           "game's own tiles, palettes, live NPCs and music. Press R+SELECT anywhere in Kanto!",
-           ("--kanto3d", "default"),
-           when="Connect via Mystery Gift -> Wonder Cards -> Friend (~3 s transfer, 12 KiB). Once it "
-                "saves, press R + SELECT anywhere in Kanto (or talk to Mom) to enter 3D mode. D-Pad "
-                "moves/turns, L/R strafes, A sprints, SELECT cycles view modes, B or START returns to 2D."),
     _code("trainer-id", "Trainer ID (TID) and Secret ID (SID)",
           "Shows both IDs in the Session log: your Trainer Card's ID and the normally hidden Secret ID.",
           "--buffer-script", "trainer-id-probe"),
@@ -496,6 +489,27 @@ PRESETS = (
           "six IVs (0-31) and EVs in the Session log. Saves a copy of the read data in Received.",
           "--buffer-script", "save-dump", "--dump-block", "sav1", "--dump-offset", "0x34", "--dump-size", "608"),
 )
+# On the command line but not in the app yet: move an entry into PRESETS, and its flags out, to ship it.
+UNRELEASED = (
+    Preset("doom-e1m1", "DOOM (GBADoom E1M1)", BOOSTS,
+           "Streams real playable DOOM (GBADoom v3.1 + Squashware E1M1, ~676 KiB LZMA) over Mystery Gift "
+           "and boots straight into it. Your Pokemon save is untouched; closing the game restores FireRed/LeafGreen.",
+           ("--rom-transfer", "doom", "--rom-base", "none", "--rom-homebrew"),
+           when="Keep your console on Mystery Gift -> Wonder Cards -> Friend while DOOM streams (automatically "
+                "resumes if interrupted). When finished, the console reboots straight into DOOM. "
+                "Controls: D-Pad move, B fire, A use/sprint, L/R strafe, A+L/R weapon, SELECT map, START menu."),
+    Preset("kanto3d", "Kanto 3D (tilt, first person, flyover)", BOOSTS,
+           "Three 3D views of any live FireRed/LeafGreen map, from the game's own tiles, palettes and NPCs: "
+           "R+B leans the camera back while you keep playing, R+SELECT swoops into first person, "
+           "R+START flies a drone over the map.",
+           ("--kanto3d", "default"),
+           when="Connect via Mystery Gift -> Wonder Cards -> Friend (~6 min transfer, 40 KiB). Once it "
+                "saves: R+B leans the camera (again: steeper, then flat). R+SELECT or a talk with Mom goes "
+                "first person: D-Pad moves/turns, L/R strafes, B runs, A talks and reads. R+START flies: "
+                "D-Pad moves/turns, L/R sideways, A up, B down. In both SELECT hides the map and START "
+                "returns to 2D. No wild Pokemon or trainer battles start in first person or in flight."),
+)
+UNRELEASED_FLAGS = frozenset({"--kanto3d", "--rom-homebrew"})     # kept out of the app's All options
 PRESET = {p.key: p for p in PRESETS}
 # Presets an older settings file may name -> (preset, settings).
 ALIASES = {**{b.key: ("boosts", {"on": [b.key]}) for b in BOOST_LIST},
