@@ -16,7 +16,7 @@ typedef unsigned long long u64;
                                        lands in both halves of the halfword */
 #define MAX_ROWS    100             /* tile graphics live right after row 100 of each page */
 #define STRIDE      240
-#define MAX_HITS    4
+#define MAX_HITS    6
 #define END_CELL    255             /* the grid's rim: rays stop */
 #define MAX_IDS     250
 #define VIEW_DIST   (14 << 16)
@@ -37,12 +37,14 @@ typedef unsigned long long u64;
 #define COMPOSE_BOTTOM  1           /* under an overhead layer */
 #define COMPOSE_SOLID   2           /* both layers without the ground */
 #define COMPOSE_CAP     3           /* the overhead layer alone */
+#define COMPOSE_BARE    4           /* what is under the overhead layer, without the ground */
 
 /* A solid's shape. */
 #define KIND_BOX        0           /* fills its cell */
 #define KIND_THIN_H     1           /* a sheet through the cell's middle, west to east (fences) */
 #define KIND_THIN_V     2           /* the same, north to south */
-#define KIND_BILLBOARD  3           /* turns to the viewer (signs, lone trees) */
+#define KIND_BILLBOARD  3           /* turns to the viewer (signs, bushes) */
+#define KIND_TREE       4           /* does so too, about the middle of the two by two or three by two cells it stands on */
 
 /* One piece of wall in one column, ready to draw. */
 struct Hit {
@@ -62,20 +64,65 @@ struct Ray {
     const u8 *shape;
     s32 limit;
     s32 dist;                       /* where it entered the cell */
+    s32 rx, ry;                     /* its way, 2.14 */
 };
 
 /* A wall as one column's ray met it. Within one face everything but `key` runs (nearly) straight
  * from column to column, so columns between two rays that met the same faces are interpolated. */
 struct Face {
-    u32 key;                        /* its cell, bit 31 for the north-south side */
+    u32 key;                        /* its cell, bits 30 and 31 for the side (SKIN_*); a tree's first cell */
     s32 d;                          /* 16.16 */
     s32 size;                       /* rows a tile there, 24.8 */
-    u32 u;                          /* 0..4095 across */
+    s32 u;                          /* 4096 a cell */
     s32 ridge, rsize;               /* under a roof: how far its ridge is, and its size there */
+    u16 id;
+    u16 width;                      /* u goes from 0 to this across a run of the same, or a tree, and beyond beside it; 0: hidden */
 };
 #define MAX_FACES   7
-#define TOO_MANY    255
+
+/* The game draws a building from the south only. How its other sides look: a u32 by side << 8 | facade, 0 for just like
+ * its front. The texel across is ^ TURN, then no farther from the wall's nearer end than KEEP, then ^ BACK: the corner's
+ * post at both ends and one plain column of the wall all the way between them. */
+#define SKIN_WEST   0
+#define SKIN_EAST   1
+#define SKIN_SOUTH  2
+#define SKIN_NORTH  3
+#define SKIN(id, turn, keep, back) ((id) | (turn) << 8 | (keep) << 16 | (u32)(back) << 24)
 struct Faces { u32 n; struct Face face[MAX_FACES]; };
+
+#define LOOK_WORDS  20
+
+/* A tree's cell, by the id in it. */
+struct Part {
+    u8 id;                          /* of its picture's first column of metatiles */
+    u8 wide;                        /* and how many there are */
+    s8 ox, oy;                      /* from the cell's middle to the tree's, in half tiles */
+    s32 back;                       /* from its first cell to this one */
+};
+
+/* Something flat that stands on the floor and faces the viewer. */
+struct Sprite {
+    s32 dist, side;                 /* 16.16 */
+    const u8 *tex;                  /* by columns */
+    u32 width, height;              /* of the picture */
+    u32 wide, tall;                 /* of the thing, 1/16 tiles */
+    u32 mirror, lift;               /* 1/16 tiles off the ground */
+    s32 end;                        /* no row from here down */
+};
+#define DECOR_R     4               /* cells around the viewer whose plants stand up */
+#define PLANTS      8
+struct Plant { const u8 *tex; u8 width, height, wide, tall, lift; };
+struct Decor {
+    const u8 *map;                  /* by cell: a plant << 4, | 0x80 where someone stands */
+    s32 w, h;
+    struct Plant plant[PLANTS];
+    u32 people;
+    struct { u32 cell; struct Sprite sprite; } person[16];
+};
+
+/* The third IWRAM block: hot_roof() and its kin, struct Hot's work, span()'s pairs, its faces. */
+#define IWRAM3_BYTES 0x800
+#define ROOF_BYTES   832
 
 /* What the rays leave for the other passes, by column. */
 struct Columns {
@@ -83,6 +130,16 @@ struct Columns {
     u8 floor_top[COLS + 1];             /* first row where the floor shows */
     u8 sky_end[COLS + 1];               /* first row where the sky is hidden */
 };
+
+struct Hot;
+struct Column;
+struct Look;
+s32 hot_roof(const struct Hot *h, struct Column *c, const struct Look *l, s32 top, s32 rsize, u32 u, u8 *at, const u8 *tex);
+void hot_look(const struct Hot *h, const struct Face *f, struct Look *l);
+void hot_side(const struct Hot *h, const struct Face *f, struct Look *l);
+void hot_run(struct Face *f, const u8 *cell, s32 back);
+void hot_ridge(const struct Hot *h, struct Face *f, s32 step);
+const u8 *hot_texture(const struct Hot *h, const struct Look *l, u32 strip);
 
 /* Per-frame state, in IWRAM. */
 struct Hot {
@@ -111,14 +168,31 @@ struct Hot {
     const u8 *shape;                /* by id: height in tiles | KIND_* << 4; END_CELL's is 255 */
     const u8 *front, *deep;         /* by id: the rows of its picture that stand upright; under a roof the
                                        cells it is deep, else 0 */
+    const u32 *skin;                /* SKIN() */
+    const u8 *high;                 /* by id: its height, 1/16 tiles; 0 for a tree, whose occ tells */
     u16 *zdist;                     /* by column, for people: first opaque solid, 8.8 tiles, */
     u8 *zclip;                      /* and the row its top is at */
     struct Hit *hits;               /* MAX_HITS per column */
     u8 *window;                     /* 32x32, IWRAM: floor slot of every cell around the player */
     u32 far_rows;                   /* rows under the horizon in the flat haze colour */
     u32 haze_colour;                /* that colour in both halves */
-    s16 cam[COLS + 1];              /* tangent of each column's angle, 2.14; the last is only cast */
+    const s16 *cam;                 /* tangent of each column's angle, 2.14; the last is only cast */
     struct Columns *columns;
+    const struct Part *part;
+    s32 squeeze;                    /* a tree three cells by two, seen from here: 24.8 of its width */
+    struct Column *work;            /* eight of them, */
+    struct Faces *faces;            /* and five of these: in the third IWRAM block */
+    u32 murky;                      /* far walls have no shaded sides */
+    u32 (*recip30)(const u16 *, u32), (*recip30_aside)(const u16 *, u32);
+    void (*ridge)(const struct Hot *, struct Face *, s32);
+    const u8 *(*texture)(const struct Hot *, const struct Look *, u32);
+    u32 (*march)(struct Ray *);
+    void (*aim)(const struct Hot *, s32, struct Ray *);
+    void *shared;                   /* span()'s, LOOK_WORDS long */
+    void (*run)(struct Face *, const u8 *, s32);
+    void (*look)(const struct Hot *, const struct Face *, struct Look *);
+    void (*side)(const struct Hot *, const struct Face *, struct Look *);
+    s32 (*roof)(const struct Hot *, struct Column *, const struct Look *, s32, s32, u32, u8 *, const u8 *);
 };
 
 /* The flyover's frame, in IWRAM after its code. Heights and texels: 16 a tile. */
@@ -174,6 +248,8 @@ void hot_voxel_person(struct Voxel *v, u32 k, s32 centre, const u8 *tex, u32 wid
 
 /* kanto3d-spans.s */
 u32 march(struct Ray *ray);
+void hot_aim(const struct Hot *h, s32 cam, struct Ray *ray);
+void draw_column(u8 *dst, const u8 *tex, u32 v, u32 dv, u32 rows);
 void draw_columns(const struct Hit *hits, const u8 *counts, u32 columns, u32 bytes);
 void floor_near_span(u8 *dst, const u8 *tex, const u8 *window, u32 uv, u32 duv, u32 count);
 void floor_wide_span(u8 *dst, const u8 *tex, const u8 *window, u32 uv, u32 duv, u32 count);
@@ -181,11 +257,19 @@ void floor_far_span(u8 *dst, const u8 *tex, const u8 *window, u32 uv, u32 duv, u
 
 /* kanto3d-hot.c */
 void hot_compose(const u16 *e, u32 mode, const u32 *ground, u8 *out);
+u32 prep_nearest(const u16 *pal, u32 from, u32 to, u32 colour, s32 *how);
+void prep_compose(const u16 *e, u32 mode, const u32 *ground, u8 *out);
+u32 prep_lit(const u8 *px, const u16 *was, u8 *used);
+u32 prep_drawn(const u8 *px);
+void prep_measure(const u8 *px, u32 v, u8 *occ, u32 *open, u32 *gap);
+u32 prep_common(u8 *px, u32 rows, const u16 *was, s32 *common);
 void hot_paint(const u32 *a, const u32 *b, u32 key, u32 *out);
 void cast(struct Hot *h, u32 col, struct Faces *list);
-void fill(struct Hot *h, u32 col, u32 half, const struct Faces *a, const struct Faces *b, struct Faces *mid);
+void span(struct Hot *h, u32 col, u32 bits, const struct Faces *a, const struct Faces *b, struct Faces *spare);
+void hot_sprite(const struct Hot *h, const struct Sprite *s);
+void hot_decor(const struct Hot *h, const struct Decor *d);
 void hot_floor(struct Hot *h);
 u32 recip30(const u16 *table, u32 x);
-int emit(struct Hit *hit, u32 dv, s32 top, u32 texels, s32 end, const u8 *tex, u8 *at, u32 half, u32 shade);
+u32 recip30_aside(const u16 *table, u32 x);
 
 #endif

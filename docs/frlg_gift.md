@@ -290,7 +290,7 @@ with the same card held, the trainer alone.
 
 ### Kanto 3D
 
-`--kanto3d` writes three 3D views of the live overworld (`asm/rom/kanto3d*`, 40 KiB, 10 blocks) to
+`--kanto3d` writes three 3D views of the live overworld (`asm/rom/kanto3d*`, 65 KiB, 17 blocks) to
 `0x08F40000`, installs `asm/resident/kanto3d-hook.s` and binds Mom's RAM script. It is gone when the
 game is closed. The hook runs after the game's V-blank handler and hands over to the ROM tail.
 
@@ -318,21 +318,136 @@ Map tiles that make the same picture share one: Lavender Town has more combinati
 background has room for, and showed black patches before.
 
 **First person** (`kanto3d.c`). Doors, stairs, exit mats and map edges are walked through by the 2D game,
-then 3D resumes. The lower half of a building's picture stands upright and the rest leans back as its roof.
+out of sight: the last picture stays up across a map edge, the screen stays black through a door, and 3D
+resumes. A scene that starts on the other side is shown in 2D, and 3D resumes after it. So is one that waits for a
+step on a tile (`coordEvents`) or that the map runs by itself (`MAP_SCRIPT_ON_FRAME_TABLE`): the player is stopped
+there and the script handed to the game.
+
+`gCamera.active` stays set from a map edge to the next step in 2D. `UpdateObjectEventsForCameraUpdate`, called on
+the way out of 3D, then moves everyone by a map's length again. A version that did not clear it put the player
+among the trees of Route 1, unable to move (seen on a console, below).
+
+The lower half of a building's picture stands upright and the rest leans back as its roof.
+The game only draws fronts. A side is made from the end tile of the front (`skin_walls`): the tile as it is up to the
+first column that is only wall, that column stretched along the side, and the tile mirrored at the far end. The
+column is the one whose colours are most common in the tile and change least sideways; green ones do not count, and grass at the foot of that column is painted over with the wall above it. A back has
+its two end tiles, and the west one's column between them, so it has no door and no windows. Hedges and other
+pictures with holes, fences, trees and furniture keep their own picture on every side, and so does the flyover.
+Trees are whole pictures that face the viewer, with their shade on the ground; tall grass and flowers stand on
+it, up to four tiles away; open water drifts. People are where the game's own copy of the map's list
+(`SaveBlock1.objectEventTemplates`) has them, with the picture their variable names if they have one.
+
+Fronts are flat. An open doorway (behaviour 0x60 under a wall) and the lower ends of a gym's front are cells the game lets
+one walk on, and earlier versions drew them as notches as deep as a tile. The front now goes on there. The doorway is
+walked through; the gym's ends hold whoever comes from outside, and let out a player who was standing there.
+
+Walls show through the gap under a tree's crown. Walls more than seven tiles away keep the shade of their side,
+except in caves, whose colours are too few for it.
+
+What no rule tells apart from a wall seen from the south is looked up in `kanto3d-odd.h`: 479 metatiles, by a
+hash of their eight entries, so that a tileset's numbers can be shared. Chairs and stools stand and can be walked onto; fences,
+signs and hedges are no part of the wall behind them; rails and ledges that run north are thin and show their
+side; the roof over Vermilion's quay is over the path; Celadon's fountain is one picture. Rock,
+outdoors, in caves and on Mt. Ember, is a wall two metatiles high, three where more rock is behind it, with the same face
+on every side and a top that leans back. The bushes of Celadon's gym stand one by one. The tiles of a doorway do not count as
+ground, or the walls that share its bricks would have holes.
+
+Floors have 54 textures. The metatiles nearest to the player get them, and farther ones share that of the
+closest colour, dealt again every three steps; Vermilion has up to 118 kinds within 16 tiles. The versions
+before this one emptied the table while it was in use, and showed other floors in towns after a few steps.
+
+*Talking* (`kanto3d-talk.h`). A script is read before anything is run. If all it does is test and
+set flags and variables, show texts of letters and names, play a sound, turn the speaker or tell the Fame Checker,
+the texts come up over the 3D picture in the game's own font, and what it sets is written through the game's
+routines once all is said. Any other (shops, nurses, questions, items, moving scenes, rematches) is left to the 2D game: the player is put in front of it, A is pressed, and
+3D resumes when the field is idle. A script Mystery Gift bound to that person counts as another. Read off English FireRed,
+1052 of its 2103 people and signs talk in 3D with every flag clear, 1109 with every flag set. The Japanese
+cartridges have another font and always talk in 2D.
+
+*Wild Pokemon and trainers.* A step on ground with encounters is one in 12 to leave for the field, not within
+four steps of the last, under a Repel, or before the first Pokemon. There `StandardWildEncounter` is asked
+until it starts a battle, so which Pokemon it is, and its level, are the game's. Trainers who only ever look one
+way and have not lost yet get their battle when the player steps into their sight; those who look around do
+not. The battles are the game's own, in 2D, and 3D resumes where it was left.
 
 **Flyover** (`kanto3d-fly.h`, `kanto3d-voxel.c`). The map is a height field of 8x8 cells per metatile, 255
 different metatiles at most. Buildings have textured walls on their four sides and a roof with eaves, trees
 are domes, fences and signs thin sheets. 30 of the 65 maps of group 3 that were counted need more than 255
 (Saffron 555, Celadon 496): the ones closest in height and colour share, so some details there are another
-building's. No wild encounter or trainer battle starts in first person or in flight. Both show a dark cave lit.
+building's. No wild encounter or trainer battle starts in flight. Both 3D views show a dark cave lit.
 
 The views borrow memory the idle field does not use and put it back: the largest free block of the
-heap, `gDecompressionBuffer`, 4 KiB of `gLink` and `0x7A0` bytes of `gRfu`'s packet queues in IWRAM.
+heap, `gDecompressionBuffer`, 4 KiB of `gLink` and `0x7A0` bytes of `gRfu`'s packet queues in IWRAM. First person also takes the `0x800` bytes of
+`gDma3Requests` (`0x030000C8` on all 12 cartridges) and holds `gDma3ManagerLocked`, the byte after them, at 1:
+the game's V-blank handler would run what is there as copies and clear it.
 The tilt holds 41 KB of the heap and the first 13 KiB of VRAM, whose tiles it keeps in that block.
 The stack must stay above the sound driver: an earlier build with larger stack buffers crashed the
-English cartridges only, whose variables sit `0xB0` higher.
+English cartridges only, whose variables sit `0xB0` higher. Another froze in Pewter City when the compiler gave the
+entry point and first person a frame each; the views are `noinline` now, and a test limits the depth.
 
-Measured 2026-12-22 on this version, in mGBA only:
+Measured 2026-12-22 on this version, in mGBA only, with a copy of the save from the console run below:
+
+- First person on 150 places, against the version before: 39.5 to 37.1 pages a second, worst 22 to 20.5. 54 are slower by more
+  than two; the most is a place in Mt. Moon, 35.5 to 23.5. Walls seen under trees cost five pages a second until
+  only walls near enough to show there were looked for.
+- The stack stays `0x194` bytes above the sound driver in the four places looked at, `0x158` before.
+- 247 maps enter and leave both views; 354 border crossings, 180 doors, 97 triggers and 397 talks: as below. Random keys
+  in 24 runs end able to walk, but for one that ends in a dead end of Route 1, where the version before cannot either.
+- This version has not been on a console.
+
+Measured the same day on the version before it, in mGBA only:
+
+- First person on 180 places, against the version before: 41.2 to 40.6 pages a second, worst 20 both, eight
+  slower by more than two (58 to 54 at most). It starts four frames later (80 for 76 in Pallet Town).
+- The sides and backs of the buildings of nine towns were looked at in pictures. In Pewter, Viridian, Cerulean and
+  Vermilion the column of one kind of large building goes through a window, which becomes a long one.
+- The stack stays `0x158` bytes above the sound driver, `0x11C` before.
+- The borders, doors, talks, the 249 maps, the ten Latin cartridges and the flyover's speed: as below. The picture is
+  held 75 to 164 frames at a border, the screen black 70 to 334 through a door.
+- 616 crossings with random keys: each ends able to walk.
+
+Measured the same day on the version before that, in mGBA only:
+
+- French FireRed, 92 map borders, 354 crossings on foot in first person: the player, the save and the camera
+  agree after each, and 2D works from there. The picture is held 70 to 147 frames, 90 to 99 for most. For one
+  frame the top two lines can show the game loading.
+- 180 doors, stairs and mats, with no 2D frame shown: 65 to 317 frames of black, mostly about 170.
+- 97 story triggers stepped on. 90 scenes start on screen; the other seven are in one room whose tiles cannot be
+  walked onto from where the test stood, in 2D either.
+- 397 people and signs talked to in 3D, then in 2D from the same state: flags and variables end the same.
+- First person on 180 places: 41.2 pages a second before and after, none slower by more than two. 24 views are the
+  same to the pixel. It starts in 64 to 108 frames where it took 92 to 165.
+- The 249 maps of groups 1 to 3: two (1.79, 1.80) never reach an idle field; the others start, draw and come back
+  in both views, with the borrowed memory as it was.
+- The ten Latin cartridges: first person, a sign in 3D, a wild battle on Route 1, and back. The Japanese ones: the
+  tests only.
+- 561 crossings and doors with random keys mashed through them, the view keys too: each ends with the player where
+  the save says, able to walk.
+- That version has not been on a console.
+
+On a console, 2026-12-22, the version before that (14 blocks):
+
+- Retail Switch, French FireRed, classic ESP32, channel 11, `--live --phy auto --kanto3d default`. All blocks
+  verified, hook status 0, Mom bound, 510 s for the session. First person was played.
+- Walking from Pallet Town to Route 1 and back in first person left the player among trees, unable to move; a soft
+  reset got out. In mGBA, with the same payload: the save says (12,39), the player's object (12,79).
+- Every map edge and most talks showed the 2D game for a moment.
+
+Measured 2026-12-22 on that version, in mGBA only:
+
+- French FireRed, the 249 maps of groups 1 to 3: three (1.79, 1.80, 2.22) never reach an idle field; on the
+  others both 3D views start, draw and come back, with the borrowed memory as it was.
+- First person, 180 random places and directions on 18 maps, against the version before: mean 33.5 to 41.1 pages
+  a second, worst 20 both. 145 are faster and six slower by more than two (56 to 60 before, 32 to 42 now in five
+  of them, where trees fill the view; Saffron 30 to 27.5). One place found by hand, on Route 2, is 20 to 18.
+- The longest wait in a run through Vermilion is 8 frames, when the floor textures are dealt again.
+- The flyover's speed is the same on the 66 maps of group 3.
+- The ten Latin cartridges, with a French save: first person, a sign read in 3D and a wild battle on Route 1,
+  and back. The stack stays `0xF8` bytes or more above the sound driver on all of them. The Japanese ones: the
+  tests only.
+- People and signs of eight maps: each talked in 3D or in 2D as a separate reader of its script said.
+
+Measured the same day on the version before it, in mGBA only:
 
 - French FireRed, the 249 maps of groups 1 to 3: three (1.79, 1.80, 2.22) never reach an idle field; on the
   others both 3D views start, draw and come back. French LeafGreen: all the views on four maps.
@@ -342,17 +457,64 @@ Measured 2026-12-22 on this version, in mGBA only:
 - From the keys to the flyover: mean 135 to 196 frames, worst 219 to 303 (Celadon).
 - Not run in the Switch wrapper, over LDN or on a console.
 
-Measured 2026-12-21 on the version before it:
+Measured 2026-12-21 on the version before that:
 
 - French FireRed in the Switch wrapper on a computer, written through the GDB stub, keys fed through a
   patched `REG_KEYINPUT` address: the three chords, both tilts at 60 fps, first person 32 pages a
   second and the flyover 20 in Cerulean. An earlier first-person build went over LDN: 6 blocks in about
-  200 s, 220 s the whole session. The 10 blocks have not been sent over LDN.
+  200 s, 220 s the whole session. The 10 blocks of the next version were not sent over LDN.
 - mGBA, French FireRed: every map of groups 1, 2 and 3 (249), except where a script holds the player on
   arrival. The tilt drops up to 1 game frame in 150, 9 beside Cinnabar's water. The flyover starts in 1 to
   4 s and draws 20 to 30 pages a second.
 - mGBA, the other nine Latin cartridges: all the views in one room. The Japanese ones: the tests only.
 - Not run on a console. Cycling under the tilt was not tried.
+
+### Roaming Pokemon
+
+`--roamers` writes `asm/rom/roamers.c` (6.6 KiB, 2 blocks) to `0x08F80000`, past Kanto 3D, installs
+`asm/resident/roamers-hook.s` and binds Mom's RAM script. Up to six wild Pokemon of the map walk about in its
+grass, caves and water, and random encounters stop. It is gone when the game is closed. One resident hook is
+installed at a time: it replaces Kanto 3D's or the follower's.
+
+| What | How |
+|---|---|
+| battle | walk into one, press A in front of it, or be caught by one |
+| ATTACK-raising natures | see the player at 5 tiles, show the "!" and give chase |
+| SPEED-raising natures, and the roaming beast | run away at 3 tiles |
+| turnover | each leaves after its own 30 to 60 seconds, and another comes; menus and battles do not count |
+| shiny | its colours, with the game's sparkle and chime when it comes and every 10 seconds; it never leaves, and waits on its tile when the player walks off, until the map changes |
+| Mom | YES lets them out, NO calls them back and random encounters return |
+
+- Species, level, nature, Unown's letter and repel are the game's own routines on the map's table
+  [wild_encounter.c]. The battle is made with the personality seen on the map, so the nature and shininess are the
+  ones shown. Safari Zone, ghost and roaming beast battles are the game's.
+- Each is an object event, local id `0xE0` + slot, at elevation 14, which no tile has: nothing collides with it or
+  talks to it. It wears the party icon on OBJ palettes 11 and 10. At least three of the 16 object events stay free.
+- The start menu takes them off the field and puts them back, so SAVE stores none.
+- `sWildEncountersDisabled` is set while they are out. Set by anything else, as in the recap after CONTINUE, it
+  keeps them in.
+- The icons have no shiny palette. Each icon colour moves by what the nearest colour of the species' battle palette
+  becomes in its shiny one; dark outlines stay.
+- In water and tall grass the lowest rows of the sprite are cleared from its tiles, 7 and 5 pixels and never more
+  than a third of it. Cave floors hide nothing. They come up and go down the same way.
+- State is at `0x0203FD00` (`struct State`). `tools/frlg/roamers.py` builds the payload; `--addresses` finds each
+  cartridge's functions by their code.
+
+Measured 2026-12-22, in mGBA only:
+
+- The 12 cartridges, Route 1: they appear, and touching one starts its battle, same personality. The Japanese ones
+  with a party copied into memory.
+- French FireRed, the 124 maps with a wild table, random keys, about 4300 battles: no reset, none off its ground,
+  none outside the map's table. None appeared in the seven Tanoby chambers, which have no table while locked, on
+  1.107 and 1.108, with five usable tiles, and on 2.22, where a trainer battle starts first.
+- Steps: 1 pixel a frame, 2 when running away, never more.
+- Standing still for 150 seconds: 18 others came, staying 36 to 59 seconds, and the shiny one stayed.
+- A SAVE from the menu: the save holds the map's three object events and none of these.
+- Cycling was not tried.
+
+On a console, 2026-12-22: retail Switch, French FireRed, classic ESP32 (radio 1.14.0), channel 11, `--roamers`. Both
+blocks verified, hook status 0, Mom bound, 100 s from hosting to that point and 110 s to the close. Played
+afterwards on the console, the player reports that it all works.
 
 ### DOOM
 
@@ -388,7 +550,12 @@ Checked 2026-12-22, all on a computer:
   launcher, its `swi 0x48` copy done by the harness as mGBA has none; then DOOM played, saved and its
   options changed. All 128 KiB of the save chip read back equal to the `.sav`. As a cartridge with SRAM,
   one DOOM save changes 93 bytes in the bundled ROM and none in the copy sent.
-- Not run in the Switch application, over LDN or on a console.
+
+On a retail Switch the same day, French FireRed over LDN with a classic ESP32 on channel 11: 550 blocks in
+one session of 98 minutes (683 messages), the link closed as after a card. The operator launched DOOM from
+Mom and reports it ran very well, then closed and reopened the game. Save backups before the transfer and
+after it all: the save counter went up by one, the transfer's own save; the 14 blocks hold the same bytes
+except Mom's RAM script (`0x361C` in SaveBlock1), and the older slot and the rest of the chip are identical.
 
 ## Wonder News
 

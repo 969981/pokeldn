@@ -1,6 +1,9 @@
 """Offline verification for Kanto 3D (asm/rom/kanto3d.c, asm/resident/kanto3d-hook.s),
 Mom Mystery Gift, and single-session Switch LDN transfer (Kanto3DTransferServer)."""
 
+import itertools
+import pathlib
+import re
 import shutil
 import struct
 
@@ -25,7 +28,7 @@ def test_kanto3d_gift_preset_and_bundled_payload():
     data = kanto3d_transfer.bundled_payload("default")
     blocks = kanto3d_transfer.payload_blocks(data)
     assert data[:4] == b"PK3D"
-    assert 1 <= len(blocks) <= 10
+    assert 1 <= len(blocks) <= 20
 
     # Header patching works for every supported FRLG build (Latin + Japanese)
     for code in ("BPRF", "BPRE", "BPGF", "BPGE", "BPRJ", "BPGJ"):
@@ -36,6 +39,15 @@ def test_kanto3d_gift_preset_and_bundled_payload():
         assert entry == 0x08F40041
         assert gmain == b.gmain
         assert vmap == b.vmap
+        # what follows the two entry points: the game's font (not on the Japanese cartridges), StandardWildEncounter,
+        # ScriptContext_SetupScript, gSpecials
+        font, wild, setup, specials = struct.unpack_from("<4I", patched, kanto3d_transfer.FONT_OFFSET)
+        assert font == kanto3d_transfer.FONTS.get(code, 0) and bool(font) == (code[3] != "J")
+        assert wild == b.standard_wild_encounter | 1
+        assert setup == b.setup_script | 1
+        assert specials == kanto3d_transfer.SPECIALS[code]
+        assert patched[kanto3d_transfer.FONT_OFFSET + 16:] == data[kanto3d_transfer.FONT_OFFSET + 16:]
+        assert patched[:kanto3d_transfer.FONT_OFFSET][0x40:] == data[0x40:kanto3d_transfer.FONT_OFFSET]
 
 
 @pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
@@ -58,11 +70,12 @@ def test_kanto3d_guard_stub_returns_cleanly_when_unloaded():
 
 VIEW = 0x0203FF5C                       # struct View of asm/rom/kanto3d-tilt.h
 GO_FLY = 2
+IWRAM_3 = 0x030000C8                                            # gDma3Requests; its lock is the byte after
 
 
-def _field(build):
+def _field(build, free=0x1BFF0):
     """A 16x16 walled town with one NPC two tiles south of the player, and the engine in the ROM tail."""
-    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_INTR, arm_const as a
+    from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_INTR, UC_HOOK_MEM_WRITE, arm_const as a
 
     uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     for base, size in ((0x02000000, 0x40000), (0x03000000, 0x8000), (0x04000000, 0x1000),
@@ -77,15 +90,29 @@ def _field(build):
         uc.mem_write(dst, bytes(uc.mem_read(src, (words & 0x1FFFFF) * 4)))
     uc.hook_add(UC_HOOK_INTR, swi)
 
+    stale = []
+
+    def dma3(uc, access, at, size, value, _):                   # the overlays of the third block, and the sky
+        if at == 0x040000DC and size == 4 and value >> 31:
+            src, dst = u32(0x040000D4), u32(0x040000D8)
+            size = (value & 0xFFFF) * (4 if value & 1 << 26 else 2)
+            uc.mem_write(dst, bytes(uc.mem_read(src, size)))
+            if dst >> 24 == 3:                                  # it still has the last overlay translated: stop for
+                stale.append(1) if not stale else stale.clear()     # _engine_field to drop that, and store again
+                if stale:
+                    uc.emu_stop()
+    uc.hook_add(UC_HOOK_MEM_WRITE, dma3, None, 0x040000DC, 0x040000DF)
+
     uc.mem_write(0x08000000, bytes.fromhex("7047") * 0x80000)   # every game routine is `bx lr`
     uc.mem_write(0x08F40000, kanto3d_transfer.patch_header_for_build(
         kanto3d_transfer.bundled_payload("default"), build))
 
     # One free heap block, and link state that has to survive
-    heap = struct.pack("<HHIII", 0, 0xA3A3, 0x1BFF0, 0x02000000, 0x02000000)
+    heap = struct.pack("<HHIII", 0, 0xA3A3, free, 0x02000000, 0x02000000)
     uc.mem_write(0x02000000, heap)
     head = struct.unpack("<16I", kanto3d_transfer.header(build))
-    link = [(head[11], kanto3d_transfer.IWRAM_BLOCK), (head[15], kanto3d_transfer.IWRAM_BLOCK_2)]
+    link = [(head[11], kanto3d_transfer.IWRAM_BLOCK), (head[15], kanto3d_transfer.IWRAM_BLOCK_2),
+            (IWRAM_3, kanto3d_transfer.IWRAM_BLOCK_3)]
     before = []
     for at, size in link:
         before.append(bytes((i * 17 + 5) & 0xFF for i in range(size)))
@@ -125,12 +152,12 @@ def _field(build):
     return uc, head, link, before, heap
 
 
-def _engine_field(build, keys, go=0, town=None):
+def _engine_field(build, keys, go=0, town=None, free=0x1BFF0):
     """The 3D engine in `_field`, run until it returns to 2D. `keys(frames)` is what the pad holds once
     that many pages are shown; `go` is what the hook asked for, `town(uc, head)` changes the map first."""
     from unicorn import UC_HOOK_CODE, arm_const as a
 
-    uc, head, link, before, heap = _field(build)
+    uc, head, link, before, heap = _field(build, free)
     if town:
         town(uc, head)
     u32 = lambda at: struct.unpack("<I", uc.mem_read(at, 4))[0]
@@ -147,8 +174,9 @@ def _engine_field(build, keys, go=0, town=None):
     uc.reg_write(a.UC_ARM_REG_LR, STOP | 1)
     uc.reg_write(a.UC_ARM_REG_R0, 1)
     pc, pages, shown = 0x08F40041, [], 0
-    for _ in range(3000):
+    for _ in range(4000):
         put(0x04000130, "H", 0x03FF & ~keys(len(pages)))
+        uc.ctl_remove_cache(IWRAM_3, IWRAM_3 + kanto3d_transfer.IWRAM_BLOCK_3)
         uc.emu_start(pc, STOP, count=60_000)
         if uc.reg_read(a.UC_ARM_REG_PC) == STOP:
             break
@@ -171,6 +199,7 @@ def _engine_field(build, keys, go=0, town=None):
         raise AssertionError("the engine never came back")
     for (at, size), was in zip(link, before):
         assert bytes(uc.mem_read(at, size)) == was
+    assert uc.mem_read(IWRAM_3 + kanto3d_transfer.IWRAM_BLOCK_3, 1)[0] == 0     # the game's copies go on
     assert bytes(uc.mem_read(0x02000000, 16)) == heap
     return uc, head, pages, called
 
@@ -179,9 +208,9 @@ def _engine_field(build, keys, go=0, town=None):
 @pytest.mark.parametrize("code", ["BPRF", "BPRE", "BPRJ"])
 def test_kanto3d_engine_draws_walks_and_returns_to_the_field(code):
     build = builds.resolve(code)
-    # Turned to the west, a few steps, then START
+    # Turned to the west, a few steps, then START; farther round they lead off the map
     uc, head, pages, called = _engine_field(
-        build, lambda n: 0x0020 if 2 <= n < 30 else 0x0040 if 30 <= n < 60 else 0x0008 if n >= 70 else 0)
+        build, lambda n: 0x0020 if 2 <= n < 27 else 0x0040 if 27 <= n < 57 else 0x0008 if n >= 67 else 0)
 
     assert len(pages) >= 60
     assert {dispcnt for dispcnt, _, _ in pages} == {0x1444, 0x1454}     # both Mode 4 pages, OBJ window
@@ -247,6 +276,299 @@ def test_kanto3d_first_person_roofs_lean_back_over_an_upright_front():
     assert min(front) >= 12 and max(front) - min(front) <= 2    # upright: the same height each
     assert 1 <= roof <= 4                                       # seen at a slant
     assert not {column[0], column[5]} & {0x021F - i for i in range(1, 5)}       # and sky over it
+
+
+def _house_with_a_door(at, facing):
+    """A `_house` with walls of colour 3, a post of colour 7 at either end and a door of colour 5, seen by a player
+    `at` a place, `facing` a way. The west post stands two pixels off the edge of its tile."""
+    def town(uc, head):
+        _house(uc, head)
+        uc.mem_write(head[5] + 0x10, struct.pack("<hh", *at))
+        uc.mem_write(head[5] + 0x18, bytes([facing * 0x11]))
+        uc.mem_write(0x02025000, struct.pack("<hh", at[0] - 7, at[1] - 7))
+        for tile, row in ((7, "00773333"), (8, "33333777"), (9, "33333333"), (10, "55555555")):
+            uc.mem_write(0x06000000 + 32 * tile, bytes.fromhex("".join(row[i + 1] + row[i] for i in (0, 2, 4, 6))) * 8)
+        west, east, wall, door = 7, 8, 9, 10
+        kinds = ((west, wall), (wall, east), (wall, wall), (door, door))
+        for y, first in ((12, 7), (13, 11)):                    # a building's rows are not the same tiles
+            for i, (left, right) in enumerate(kinds):
+                uc.mem_write(0x02038080 + 16 * (first + i), struct.pack("<8H", *[t | 1 << 12 for t in (left, right)] * 4))
+            uc.mem_write(0x02031DF8 + 2 * (16 * y + 5),
+                         struct.pack("<7H", *(first + i | 1 << 10 for i in (0, 2, 2, 3, 2, 2, 1))))
+    return town
+
+
+def _runs(page, y):
+    """The colours along a row of a page, each once for as long as it goes on. Every other pixel: VRAM doubles a
+    byte that is written to it, and unicorn does not."""
+    row = page[240 * y:240 * y + 240:2]
+    return [c for i, c in enumerate(row) if not i or row[i - 1] != c]
+
+
+WALL, DOOR, POST = 0x021F - 3, 0x021F - 5, 0x021F - 7
+SIDE_WALL, SIDE_POST = 0x0D73, 0x0D70   # in the shade of a west or an east side
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+def test_kanto3d_first_person_backs_of_buildings_have_no_door():
+    _, _, pages, _ = _engine_field(builds.resolve("BPRF"), lambda n: 0x0008 if n >= 4 else 0,
+                                   town=_house_with_a_door((8, 3), 1))
+    _, page, palette = pages[0]
+    for y in (46, 47, 48):                                      # under the town's far edge
+        assert [palette[c] for c in _runs(page, y)][1:-1] == [POST, WALL, POST]
+    assert DOOR not in {palette[c] for c in page}
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+def test_kanto3d_first_person_doorways_are_as_flat_as_the_wall_around_them():
+    pages = []
+    for walkable in (False, True):
+        def town(uc, head):
+            _house_with_a_door((8, 15), 2)(uc, head)
+            if walkable:                                        # an open doorway, MB_CAVE_DOOR
+                uc.mem_write(0x02031DF8 + 2 * (16 * 13 + 8), struct.pack("<H", 14))
+                uc.mem_write(0x02038200 + 4 * 14, struct.pack("<I", 0x60))
+        _, _, shown, _ = _engine_field(builds.resolve("BPRF"), lambda n: 0x0008 if n >= 4 else 0, town=town)
+        _, page, palette = shown[0]
+        pages.append([[palette[c] for c in _runs(page, y)] for y in range(20, 60)])
+    assert DOOR in pages[0][20]                                 # the row across the middle
+    assert pages[0] == pages[1]
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+@pytest.mark.parametrize("at, facing, side", [
+    ((1, 11), 4, [SIDE_POST, SIDE_WALL, SIDE_POST]),
+    ((14, 11), 3, [SIDE_WALL, SIDE_POST]),                      # its south end is out of the picture
+])
+def test_kanto3d_first_person_sides_of_buildings_are_one_wall(at, facing, side):
+    _, _, pages, _ = _engine_field(builds.resolve("BPRF"), lambda n: 0x0008 if n >= 4 else 0,
+                                   town=_house_with_a_door(at, facing))
+    _, page, palette = pages[0]
+    for y in (44, 48, 52):                                      # four tiles deep: no post and no gap at each of them
+        runs = [palette[c] for c in _runs(page, y)]
+        first = runs.index(side[0])
+        assert runs[first:first + len(side)] == side
+        assert not {SIDE_WALL, SIDE_POST} & {*runs[:first], *runs[first + len(side):]}
+
+
+# Made-up metatiles that hash to one of kanto3d-odd.h's, in tiles of the colours 1 to 4 over the floor's
+SEAT = (0x2002, 0x2002, 0x2402, 0x2802, 0x1804, 0x1005, 0x1C06, 0x1C03)
+ROCK = (0x2002, 0x2002, 0x2402, 0x2002, 0x1406, 0x1805, 0x1805, 0x1C03)
+OWN = {0x021F - i for i in (1, 2, 3, 4)}
+NEAR = 47                               # what is under this row is not the town's far edge, which has these colours too
+
+
+def _odd_one(entries, at, facing, solid):
+    """A town with one metatile of `entries` at (8,8), seen by a player `at` a place, `facing` a way. Metatiles 79
+    and 7C, which rock is made of, are colours 7 and 8; they are on the map too, so that their colours are."""
+    def town(uc, head):
+        for i, (x, y) in enumerate((at, (2, 3))):
+            uc.mem_write(head[5] + i * 0x24 + 0x10, struct.pack("<hh", x, y))
+        uc.mem_write(head[5] + 0x18, bytes([facing * 0x11]))
+        uc.mem_write(0x02025000, struct.pack("<hh", at[0] - 7, at[1] - 7))
+        uc.mem_write(0x02034000, bytes(uc.mem_read(0x02038080, 16 * 3)))        # room for more metatiles
+        uc.mem_write(0x0203804C, struct.pack("<I", 0x02034000))
+        for tile, colour in ((3, 1), (4, 2), (5, 3), (6, 4), (7, 7), (8, 8)):
+            uc.mem_write(0x06000000 + 32 * tile, bytes([0x11 * colour]) * 32)
+        uc.mem_write(0x05000020 + 2 * 8, struct.pack("<H", 0x7C00))             # one still told from 7 in the shade
+        uc.mem_write(0x02034000 + 16 * 0x79, struct.pack("<8H", *[2 | 2 << 12] * 4, *[7 | 1 << 12] * 4))
+        uc.mem_write(0x02034000 + 16 * 0x7C, struct.pack("<8H", *[8 | 1 << 12] * 4, *[0] * 4))
+        uc.mem_write(0x02034000 + 16 * 3, struct.pack("<8H", *entries))
+        uc.mem_write(0x02031DF8 + 2 * (16 * 8 + 8), struct.pack("<H", 3 | solid << 10))
+        uc.mem_write(0x02031DF8 + 2 * (16 * 2 + 1), struct.pack("<2H", 0x79 | 1 << 10, 0x7C | 1 << 10))
+    return town
+
+
+def test_kanto3d_odd_metatiles_are_in_the_order_they_are_looked_up_in():
+    text = (pathlib.Path(__file__).parents[1] / "asm" / "rom" / "kanto3d-odd.h").read_text()
+    names = re.search(r"enum \{ (.*?) \}", text).group(1).split(", ")
+    odd = [int(v, 16) for v in re.findall(r"0x([0-9A-F]{8})\b", text)]
+    assert odd == sorted(odd) and len({v >> 8 for v in odd}) == len(odd)
+    assert {names[v & 0xFF] for v in odd} == {*names} - {"ODD_NONE"}
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+def test_kanto3d_first_person_chairs_stand_on_the_floor():
+    for entries, tall in ((SEAT, 25), (SEAT[:7] + (SEAT[7] ^ 0x400,), 0)):      # and the same picture that is no chair
+        _, _, pages, _ = _engine_field(builds.resolve("BPRF"), lambda n: 0x0008 if n >= 4 else 0,
+                                       town=_odd_one(entries, (8, 5), 1, 0))
+        _, page, palette = pages[0]
+        column = [palette[page[240 * y + 120]] for y in range(80)]
+        assert sum(c in OWN for c in column) >= tall
+        assert tall or not OWN & {*column[NEAR:]}               # flat, in the floor's colours
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+@pytest.mark.parametrize("at, facing", [((8, 5), 1), ((8, 11), 2), ((5, 8), 4), ((11, 8), 3)])
+def test_kanto3d_first_person_rock_is_the_same_wall_from_every_side(at, facing):
+    _, _, pages, _ = _engine_field(builds.resolve("BPRF"), lambda n: 0x0008 if n >= 4 else 0,
+                                   town=_odd_one(ROCK, at, facing, 1))
+    _, page, palette = pages[0]
+    runs = [(palette[c], len(list(g))) for c, g in itertools.groupby(page[240 * y + 120] for y in range(80))]
+    upper, foot = [run for run in runs if run[1] > 9][:2]       # one metatile on the other
+    if facing < 3:
+        assert (upper[0], foot[0]) == (0x7C00, 0x021F - 7)
+    assert upper[0] != foot[0] and 25 <= upper[1] <= 40 and 25 <= foot[1] <= 40
+    assert not OWN & {palette[c] for c in page[240 * NEAR:]}
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+def test_kanto3d_first_person_stays_off_the_sound_drivers_memory():
+    """The stack ends at the sound driver's variables. 0x7A0 bytes, before interrupts, left 0x11C free in mGBA;
+    a build that took 0x980 froze the game."""
+    from unicorn import UC_HOOK_MEM_WRITE
+
+    lowest = [0x03007E00]
+
+    def town(uc, head):
+        _house_with_a_door((1, 11), 4)(uc, head)
+        uc.hook_add(UC_HOOK_MEM_WRITE, lambda uc, access, at, *_: lowest.__setitem__(0, min(lowest[0], at)),
+                    None, 0x03007480, 0x03007DFF)
+    _engine_field(builds.resolve("BPRF"), lambda n: 0x0020 if n < 20 else 0x0008 if n >= 24 else 0, town=town)
+    assert 0x03007E00 - lowest[0] <= 0x7A0
+
+
+AUTO = 0x0203FF48                       # struct Auto of asm/rom/kanto3d.c, its phase first
+AUTO_TALK = 2
+A, START = 0x0001, 0x0008
+SCRIPT, TEXT = 0x08600000, 0x08600100
+
+
+def _sign(script, text=b"\xbb\xbc\xff"):
+    """The town with a sign just south of the player that runs `script`. `boxes` gets the text box's OAM."""
+    boxes = []
+
+    def town(uc, head):
+        uc.mem_write(SCRIPT, script)
+        uc.mem_write(TEXT, text)
+        uc.mem_write(0x08500300, struct.pack("<hhBBHI", 1, 1, 0, 0, 0, SCRIPT))
+        uc.mem_write(0x08500320, struct.pack("<4B4I", 0, 0, 0, 1, 0, 0, 0, 0x08500300))
+        uc.mem_write(head[4] + 4, struct.pack("<I", 0x08500320))
+        town.uc = uc
+
+    def keys(n):
+        boxes.append(struct.unpack("<H", town.uc.mem_read(0x07000010, 2))[0])
+        open_ = boxes[-1] == 126 | 0x4000
+        return (A if len(boxes) & 4 else 0) if open_ or 4 <= n < 8 else START if n >= 12 else 0
+    return town, keys, boxes
+
+
+SAY = b"\x0f\x00" + struct.pack("<I", TEXT) + b"\x09\x03\x02"            # msgbox TEXT, MSGBOX_SIGN; end
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+@pytest.mark.parametrize("code, script, text, talks", [
+    ("BPRF", SAY, b"\xbb\xfe\xbc\xfb\xbd\xff", True),
+    ("BPRE", b"\x69\x05" + struct.pack("<I", SCRIPT + 6) + SAY, b"\xbb\xff", True),        # lockall, goto
+    ("BPRF", b"\x29\x01\x00" + SAY, b"\xbb\xff", True),                 # setflag: noted, and written after
+    ("BPRF", b"\x44\x01\x00\x01\x00" + SAY, b"\xbb\xff", False),        # additem: the game's to run
+    ("BPRF", SAY, b"\xbb\xfd\x02\xff", False),                          # a string only the game can fill in
+    ("BPRJ", SAY, b"\xbb\xff", False),                                 # no such font
+])
+def test_kanto3d_reads_a_sign_in_3d_when_its_script_only_talks(code, script, text, talks):
+    town, keys, boxes = _sign(script, text)
+    uc, _, pages, called = _engine_field(builds.resolve(code), keys, town=town)
+    assert ((126 | 0x4000) in boxes) == talks
+    assert (len(pages) >= 12) == talks
+    assert uc.mem_read(AUTO, 1)[0] == (0 if talks else AUTO_TALK)
+    assert called == ["objects", "field"]
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+def test_kanto3d_talking_in_3d_writes_down_what_the_script_does():
+    """setflag 0x123; msgbox; clearflag 0x124: both once each time it is read, by the game's own routines."""
+    from unicorn import UC_HOOK_CODE, arm_const as a
+
+    sign, keys, boxes = _sign(b"\x29\x23\x01\x2a\x24\x01" + SAY)
+    wrote = []
+
+    def town(uc, head):
+        sign(uc, head)
+        for name, back in (("set", 0x50), ("clear", 0x28)):
+            at = (head[12] & ~1) - back
+            uc.hook_add(UC_HOOK_CODE, lambda uc, at, size, name: wrote.append(
+                (name, uc.reg_read(a.UC_ARM_REG_R0), 126 | 0x4000 in boxes)), name, at, at)
+    _engine_field(builds.resolve("BPRF"), keys, town=town)
+    read = sum(was != 126 | 0x4000 == now for was, now in zip(boxes, boxes[1:]))     # the pad may ask again
+    assert read >= 1
+    assert wrote == [("set", 0x123, True), ("clear", 0x124, True)] * read
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+def test_kanto3d_leaves_no_map_edge_to_be_crossed_twice():
+    """gCamera.active is still set after a map's edge. The game's update moved everyone by a map's length again,
+    and the player stood among the trees of Route 1."""
+    from unicorn import UC_HOOK_CODE
+
+    active = []
+
+    def town(uc, head):
+        camera = head[5] - 0x20
+        uc.mem_write(camera, struct.pack("<Iii", 1, 0, 40))
+        at = head[14] & ~1
+        uc.hook_add(UC_HOOK_CODE, lambda uc, *_: active.append(uc.mem_read(camera, 1)[0]), None, at, at)
+    _engine_field(builds.resolve("BPRF"), lambda n: START if n >= 4 else 0, town=town)
+    assert active == [0]
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+@pytest.mark.parametrize("value, starts", [(3, True), (4, False)])
+def test_kanto3d_hands_a_step_onto_a_waiting_script_to_the_game(value, starts):
+    AUTO_STEP, UP, VAR = 5, 0x0040, 0x02039000
+
+    def town(uc, head):                                         # a script on (8,8), when variable 0x4050 is 3
+        uc.mem_write(0x08500300, struct.pack("<hhBxHHxxI", 1, 1, 3, 0x4050, 3, SCRIPT))
+        uc.mem_write(0x08500320, struct.pack("<4B4I", 0, 0, 1, 0, 0, 0, 0x08500300, 0))
+        uc.mem_write(head[4] + 4, struct.pack("<I", 0x08500320))
+        uc.mem_write(head[5] + 0xB, b"\x33")
+        uc.mem_write((head[12] & ~1) - 0x27C, struct.pack("<HHI", 0x4800, 0x4770, VAR))     # GetVarPointer
+        uc.mem_write(VAR, struct.pack("<H", value))
+    uc, _, pages, _ = _engine_field(builds.resolve("BPRF"), lambda n: START if n >= 60 else UP if n >= 2 else 0, town=town)
+    assert uc.mem_read(AUTO, 1)[0] == (AUTO_STEP if starts else 0)
+    assert (len(pages) < 60) == starts
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+def test_kanto3d_floor_stays_right_among_more_metatiles_than_it_has_textures_for():
+    """A green square among 90 kinds of orange floor, with room for 54: walking it wiped the table of those in use."""
+    w, h, kinds = 90, 48, 90
+
+    def town(uc, head):
+        cells = [1 | 1 << 10 if x in (0, w - 1) or y in (0, h - 1) else 2 if 40 <= x <= 54 and 10 <= y <= 28 else 3 + (x * 7 + y * 11) % kinds
+                 for y in range(h) for x in range(w)]
+        uc.mem_write(0x02028000, struct.pack(f"<{w * h}H", *cells))
+        uc.mem_write(builds.resolve("BPRF").vmap, struct.pack("<iiI", w, h, 0x02028000))
+        metatiles = [0] * 8 + [1 | 1 << 12] * 8 + [2 | 2 << 12] * 8
+        for k in range(kinds):                                  # four tiles of fifteen: a picture of its own each
+            metatiles += [3 + (k // 15 ** i) % 15 | 1 << 12 for i in range(4)] * 2
+        uc.mem_write(0x02030000, struct.pack(f"<{len(metatiles)}H", *metatiles))
+        for i in range(15):
+            uc.mem_write(0x06000000 + 32 * (3 + i), bytes([0x11 * (i + 1)]) * 32)
+        uc.mem_write(0x02038040 + 12, struct.pack("<I", 0x02030000))
+        uc.mem_write(head[5] + 0x10, struct.pack("<hh", 44, 24))
+        uc.mem_write(0x02025000, struct.pack("<hh", 37, 17))
+        uc.mem_write(head[5] + 0x24 + 0x10, struct.pack("<hh", 8, 20))      # the NPC out of the way
+        uc.mem_write(0x02038000, struct.pack("<ii", w - 15, h - 14))
+
+    LEFT, UP = 0x0020, 0x0040
+    uc, head, pages, _ = _engine_field(
+        builds.resolve("BPRF"), lambda n: LEFT if 2 <= n < 30 else UP if 34 <= n < 95 else START if n >= 97 else 0, town=town)
+    x, y = struct.unpack("<hh", uc.mem_read(head[5] + 0x10, 4))
+    assert abs(x - 44) + abs(y - 24) >= 3                         # it walked
+    for _, page, palette in pages[30:]:
+        assert {palette[page[240 * 78 + x]] for x in range(100, 140)} == {0x03E0}   # and green underfoot all the way
+
+
+@pytest.mark.skipif(not bs.emulation_available(), reason="needs unicorn")
+def test_kanto3d_flyover_fits_the_largest_map():
+    """135x54 cells, and the heap the field leaves there: the views took too much of it once."""
+    def town(uc, head):
+        w, h = 135, 54
+        cells = [1 | 1 << 10 if x in (0, w - 1) or y in (0, h - 1) else 2 for y in range(h) for x in range(w)]
+        uc.mem_write(0x02028000, struct.pack(f"<{w * h}H", *cells))
+        uc.mem_write(builds.resolve("BPRF").vmap, struct.pack("<iiI", w, h, 0x02028000))
+    _, _, pages, _ = _engine_field(builds.resolve("BPRF"), lambda n: START if n >= 4 else 0, GO_FLY, town, 103072)
+    assert len(pages) >= 4
 
 
 def _call(uc, at, r0):
