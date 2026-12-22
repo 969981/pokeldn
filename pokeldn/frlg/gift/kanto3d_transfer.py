@@ -4,10 +4,10 @@ Gift, install its resident V-blank hook, and bind Mom's RAM script in a single s
 import itertools
 import struct
 
-from pokeldn.frlg.gift import rom_transfer, save_transfer, wonder_card_events
+from pokeldn.frlg.gift import places, rom_transfer, save_transfer, wonder_card_events
 from pokeldn.frlg.gift.mg_server import SVR_MSG_GIFT_SENT_1, SVR_MSG_NOTHING_SENT, _encode_message
 from pokeldn.frlg.gift.mystery_gift import (
-    MG_LINK_BUFFER_SIZE, MG_LINKID_CLIENT_SCRIPT, MG_LINKID_NEWS, MG_LINKID_RAM_SCRIPT,
+    MG_LINKID_CLIENT_SCRIPT, MG_LINKID_NEWS, MG_LINKID_RAM_SCRIPT,
     MG_LINKID_RESPONSE,
 )
 from pokeldn.frlg.rom import buffer_script as bs
@@ -15,7 +15,7 @@ from pokeldn.frlg.rom import buffer_script as bs
 C = save_transfer.C
 BLOCK = rom_transfer.BLOCK
 FIRST_BLOCK = 0xF40                    # 0x08F40000: unused 0xFF tail on all 12 FRLG cartridges
-MAX_BLOCKS = 0x1000 - FIRST_BLOCK      # 192 blocks (768 KiB)
+MAX_BLOCKS = 0xF70 - FIRST_BLOCK       # then what asm/rom/kanto3d-fight.h writes itself
 HEADER_SIZE = 0x40
 CODE_ADDR = 0x08F40040
 MAGIC = b"PK3D"
@@ -30,7 +30,7 @@ FAILED_MSG = _encode_message("Kanto 3D could not be written.\nNothing was saved.
 
 # sFontNormalLatinGlyphs [text.c], followed by its widths: what the engine writes its own text boxes with. The
 # Japanese cartridges have another font, and talk in 2D.
-FONT_OFFSET = 0x50                      # then StandardWildEncounter, ScriptContext_SetupScript and gSpecials, behind the entry points
+FONT_OFFSET = 0x50                      # then StandardWildEncounter, ScriptContext_SetupScript, gSpecials and gPlttBufferUnfaded, behind the entry points
 FONTS = {"BPRE": 0x081F2D04, "BPGE": 0x081F2CE0, "BPRF": 0x081ED76C, "BPGF": 0x081ED748,
          "BPRD": 0x081F3230, "BPGD": 0x081F320C, "BPRI": 0x081EC404, "BPGI": 0x081EC3E0,
          "BPRS": 0x081EEACC, "BPGS": 0x081EEAA8}
@@ -81,8 +81,9 @@ def patch_header_for_build(payload, build):
     raw = bytes(payload)
     if len(raw) < HEADER_SIZE or raw[:4] != MAGIC:
         raise ValueError("not a Kanto 3D payload (missing PK3D magic)")
-    more = struct.pack("<IIII", FONTS.get(build.game_code, 0), build.standard_wild_encounter | 1,
-                       build.setup_script | 1, SPECIALS[build.game_code])
+    more = struct.pack("<5I", FONTS.get(build.game_code, 0), build.standard_wild_encounter | 1,
+                       build.setup_script | 1, SPECIALS[build.game_code],
+                       build.ewram.get("pal_unfaded", 0x020375D4) - 0x3E0)     # the build's is OBJ palette 15
     return header(build) + raw[HEADER_SIZE:FONT_OFFSET] + more + raw[FONT_OFFSET + len(more):]
 
 
@@ -215,13 +216,10 @@ class Kanto3DTransferServer(save_transfer._Server):
         self.hook_status = int.from_bytes(hook_resp[:4], "little")
 
         # 6. Bind Mom's RAM script as a backup trigger and save cleanly.
-        yield self.send(MG_LINKID_CLIENT_SCRIPT, C.CLIENT_SCRIPT_RUN_MEVENT)
-        yield self.send(MG_LINKID_RAM_SCRIPT, self.mom_script(),
-                        MG_LINK_BUFFER_SIZE)
-        resp = yield ("recv", MG_LINKID_RESPONSE)
-        self.mevent_status = int.from_bytes(resp[:4], "little")
-        self.info(f"{self.NAME}: {len(self.blocks)} blocks verified; resident hook installed "
-                  f"(status 0x{self.hook_status:08X}); Mom trigger bound (mevent {self.mevent_status}).")
+        if not (yield from places.bind(self, build, self.mom_script())):
+            yield from self._finished()
+        self.info(f"{self.NAME}: all {len(self.blocks)} blocks verified; resident hook installed "
+                  f"(status 0x{self.hook_status:08X}); {places.bound(self)}.")
         self.outcome = "ready"
-        yield from self._end(self.READY_MSG, True, SVR_MSG_GIFT_SENT_1)
+        yield from self._end(places.ready(self), True, SVR_MSG_GIFT_SENT_1)
         yield from self._finished()

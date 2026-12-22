@@ -14,7 +14,7 @@ typedef unsigned long long u64;
 
 #define COLS        120             /* one column is two screen pixels: a byte write to bitmap VRAM
                                        lands in both halves of the halfword */
-#define MAX_ROWS    100             /* tile graphics live right after row 100 of each page */
+#define MAX_ROWS    112             /* a battle's picture; tile graphics live right after row 100 of each page */
 #define STRIDE      240
 #define MAX_HITS    6
 #define END_CELL    255             /* the grid's rim: rays stop */
@@ -90,7 +90,57 @@ struct Face {
 #define SKIN(id, turn, keep, back) ((id) | (turn) << 8 | (keep) << 16 | (u32)(back) << 24)
 struct Faces { u32 n; struct Face face[MAX_FACES]; };
 
-#define LOOK_WORDS  20
+/* A column of the picture while faces are added to it, nearest first. place_run knows the order. */
+struct Column {
+    struct Hit *hit, *end;
+    s32 limit;                      /* nothing farther can show */
+    s16 floor_top;
+    u16 zdist;
+    u8 clip, zclip, done, gap;
+};
+typedef char column_size[sizeof(struct Column) == 20 ? 1 : -1];         /* eight are in the third block */
+
+/* What all columns of one face share. */
+struct FaceLook {
+    const u8 *occ, *tex;
+    u32 id, strip;
+    u32 front, roof, height;        /* rows of metatiles */
+    u32 wall, eave, full;           /* texels: the front's, over it in `tex`, all but the ragged top */
+    u32 far, shade;
+    u32 width;                      /* u ends here */
+    u32 wrap;                       /* and starts over past this many texels */
+    u32 skin, last;                 /* SKIN(), the wall's last texel */
+    u32 other, whole;               /* how much farther on its picture is; whether the roof goes with it */
+};
+struct Hot;
+/* One face over some columns: kanto3d-spans.s loads these in groups, so the order is its. */
+struct Run {
+    struct FaceLook look;
+    s32 d, size, u;                 /* 72: at the first column, */
+    struct Column *c;
+    u8 *at;                         /* whose first byte this is */
+    u32 width, wrap;                /* 92 */
+    const u8 *occ;
+    s32 level, eye;                 /* the horizon's row, 24.8; the eye's height: from cast_all() on the same */
+    u32 front;
+    s32 dd, ds, du;                 /* 116: from one column to the next */
+    const struct Column *end;
+    u32 texels, stride;             /* 132: of the wall, << 24; from one texel column to the next */
+    const u8 *tex;                  /* 140: the wall's texture, where the wall starts in it */
+    u8 *first;                      /* 144: `at` as it was */
+    s32 ridge, rsize, dr, drs;      /* 148 */
+    s32 dv_scale;                   /* 164: these too are cast_all()'s */
+    s32 rows, horizon;
+    const u16 *reach;
+    const struct Hot *h;
+    const u8 *(*texture)(const struct Hot *, const struct FaceLook *, u32);
+    s32 (*roof)(const struct Hot *, struct Column *, const struct FaceLook *, s32, s32, u32, u8 *, const u8 *);
+    u32 full;                       /* 192: how many columns are done now */
+    u32 kept[4];                    /* 196 */
+};
+typedef char run_size[sizeof(struct Run) == 212 ? 1 : -1];
+/* Add the face to every column it shows in. How many nothing behind it can show in any more. */
+u32 place_run(struct Run *r);
 
 /* A tree's cell, by the id in it. */
 struct Part {
@@ -131,15 +181,12 @@ struct Columns {
     u8 sky_end[COLS + 1];               /* first row where the sky is hidden */
 };
 
-struct Hot;
-struct Column;
-struct Look;
-s32 hot_roof(const struct Hot *h, struct Column *c, const struct Look *l, s32 top, s32 rsize, u32 u, u8 *at, const u8 *tex);
-void hot_look(const struct Hot *h, const struct Face *f, struct Look *l);
-void hot_side(const struct Hot *h, const struct Face *f, struct Look *l);
+s32 hot_roof(const struct Hot *h, struct Column *c, const struct FaceLook *l, s32 top, s32 rsize, u32 u, u8 *at, const u8 *tex);
+void hot_look(const struct Hot *h, const struct Face *f, struct FaceLook *l);
+void hot_side(const struct Hot *h, const struct Face *f, struct FaceLook *l);
 void hot_run(struct Face *f, const u8 *cell, s32 back);
 void hot_ridge(const struct Hot *h, struct Face *f, s32 step);
-const u8 *hot_texture(const struct Hot *h, const struct Look *l, u32 strip);
+const u8 *hot_texture(const struct Hot *h, const struct FaceLook *l, u32 strip);
 
 /* Per-frame state, in IWRAM. */
 struct Hot {
@@ -151,6 +198,7 @@ struct Hot {
     s32 eye;                        /* eye height, 8.8 tiles */
     s32 dv_scale;                   /* texels per row at distance 1, see emit */
     s32 aspect;                     /* columns to a row, 24.8 */
+    s32 centre;                     /* the column straight ahead, 24.8 */
     u8 *page;
     /* world */
     const u8 *cells;                /* grid of solid ids with an END_CELL rim */
@@ -185,14 +233,14 @@ struct Hot {
     u32 murky;                      /* far walls have no shaded sides */
     u32 (*recip30)(const u16 *, u32), (*recip30_aside)(const u16 *, u32);
     void (*ridge)(const struct Hot *, struct Face *, s32);
-    const u8 *(*texture)(const struct Hot *, const struct Look *, u32);
+    const u8 *(*texture)(const struct Hot *, const struct FaceLook *, u32);
     u32 (*march)(struct Ray *);
     void (*aim)(const struct Hot *, s32, struct Ray *);
-    void *shared;                   /* span()'s, LOOK_WORDS long */
+    struct Run *shared;             /* span()'s */
     void (*run)(struct Face *, const u8 *, s32);
-    void (*look)(const struct Hot *, const struct Face *, struct Look *);
-    void (*side)(const struct Hot *, const struct Face *, struct Look *);
-    s32 (*roof)(const struct Hot *, struct Column *, const struct Look *, s32, s32, u32, u8 *, const u8 *);
+    void (*look)(const struct Hot *, const struct Face *, struct FaceLook *);
+    void (*side)(const struct Hot *, const struct Face *, struct FaceLook *);
+    s32 (*roof)(const struct Hot *, struct Column *, const struct FaceLook *, s32, s32, u32, u8 *, const u8 *);
 };
 
 /* The flyover's frame, in IWRAM after its code. Heights and texels: 16 a tile. */
@@ -254,6 +302,14 @@ void draw_columns(const struct Hit *hits, const u8 *counts, u32 columns, u32 byt
 void floor_near_span(u8 *dst, const u8 *tex, const u8 *window, u32 uv, u32 duv, u32 count);
 void floor_wide_span(u8 *dst, const u8 *tex, const u8 *window, u32 uv, u32 duv, u32 count);
 void floor_far_span(u8 *dst, const u8 *tex, const u8 *window, u32 uv, u32 duv, u32 count);
+
+/* kanto3d-fight.h's picture, in tiles, and what its colours are chosen by. */
+#define SHOT_W      36
+#define SHOT_H      14
+#define SHOT_SHADES 3
+struct Counts { u16 seen[SHOT_SHADES][256], off[SHOT_SHADES][256]; };
+void mix_sort(const u8 *page, u8 *which, struct Counts *n, u32 again);
+void mix_pick(const u16 *all, const u16 *seen, u16 *off, u16 *pal, u8 *ink);
 
 /* kanto3d-hot.c */
 void hot_compose(const u16 *e, u32 mode, const u32 *ground, u8 *out);
