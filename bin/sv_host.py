@@ -31,7 +31,7 @@ from pokeldn.ldn.ldn_mitm_host import IpHostTransport
 from pokeldn.ldn.transport import HostTransport, find_ap_phy
 from pokeldn.host_support import resolve_keys, needs_root
 from pokeldn import launcher
-from pokeldn.ldn import hold_after_trade_over, left_after_trade, show_done
+from pokeldn.ldn import hold_after_trade_over, left_after_trade, show_done, time_is_up
 from pokeldn.online import session as online
 from pokeldn.app import screen
 
@@ -487,7 +487,10 @@ def prepare_raid(ap, args):
 
 def main(argv=None):
     ap = build_parser()
+    argv = sys.argv[1:] if argv is None else list(argv)
     args = ap.parse_args(argv)
+    if args.raid_seed is not None:
+        args = ap.parse_args([*raid.HOST_FLAGS, *argv])         # a flag given by hand comes later and wins
     trade_back.check(ap, args, "--trade-offer", "--online", "--for-receiver", "--raid-seed")
     raiding = args.raid_seed is not None
     raid_group = prepare_raid(ap, args) if raiding else None
@@ -649,7 +652,7 @@ def main(argv=None):
     record(rec="host", ssid=transport.ssid.hex(), network_id=keys.network_id,
            our_ip=transport.our_ip, comm_id=comm_id, app_data=app_data.hex())
 
-    deadline = time.time() + args.seconds
+    started = time.time()
     seen, authed, failed = 0, 0, 0
     net_seqid, net_sent, seen_ips = 2, {}, set()
     net_prop = {}              # src_ip -> [seqid, when it last went out, acknowledged]
@@ -663,7 +666,7 @@ def main(argv=None):
     # A raid host keeps its port-2, 0x7C and 0x81 port 5 openings until acknowledged, and its raid
     # messages on 0x80 port 0 (docs/sv_raid.md, Hosting).
     channel_window = reliable5.SendWindow(0.25)
-    raid_window = reliable5.SendWindow(0.5)
+    raid_window = reliable5.SendWindow(0.5, raid.RECEIVE_SLOTS)
     raid_hosts = {}             # src_ip -> raid.RaidHost, from the port-2 answer on
     raid_seating = set()        # src_ip whose station list is not yet acknowledged
     list_waiting = {}           # src_ip -> the station-list sequence it has yet to acknowledge
@@ -873,7 +876,7 @@ def main(argv=None):
                      stars=raid_group.raid.stars, code=args.code, form=boss["form"])
 
     try:
-        while time.time() < deadline:
+        while not time_is_up(time.time() - started, args.seconds):
             now = time.time()
             current_ips = set()
             for entry in list(transport.participants):

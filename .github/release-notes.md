@@ -1,30 +1,18 @@
-# pokeldn 0.75.0
+# pokeldn 0.77.0
 
 This desktop app trades with seven Pokemon game families on a Switch or Switch 2
 through an ESP32 radio connected by USB. Nothing is installed on the console.
 
 ## What is new
 
-- **Bad Apple!! in FireRed and LeafGreen defaults to HQ**: the app's Bad Apple!! Mystery Gift preset
-  now streams the 56x40, ~15 fps HQ version (248 KiB, ~20 minutes, resumable) instead of the compact
-  version; the compact build stays available on the command line (`--bad-apple compact`).
-- **Sword/Shield LAN mode (Wi-Fi, no board) on non-/24 networks**: `LanHostTransport`, `host_address`
-  and `browse_any` now read each local interface's real subnet mask and broadcast address, and the host
-  opens browse challenges across common IPv4 broadcast prefixes (fixing setups stuck at
-  `challenge does not open with broadcast`).
-- **M5Stack Atom Echo firmware (`pokeldn-radio-atomecho.bin`)**: a dedicated classic ESP32 radio build
-  that omits the GPIO21/22 OLED I2C probe, holds the NS4168 speaker amplifier's I2S inputs low, reads
-  the front button on GPIO39 and skips the GPIO2 LED (`POKELDN_DISPLAY=NONE` is also accepted on
-  `esp32`). Fixes #97.
-- **Let's Go Pikachu/Eevee empty trainer name fix**: clearing the trainer name in Settings no longer
-  crashes `lgpe_host` / `lgpe_join` when answering the console's identity; Switch titles fall back to
-  `POKELDN` when the name is empty. Fixes #96.
-- **GTS reliability**: PKHeX timeouts or stops no longer lose a settled trade (the offering app keeps
-  waiting and retries, while the lister retries up to three times before refusing; fixes #94), and a
-  taken offer's Pokemon is written to the listing folder before the answer leaves so it is still banked
-  after a crash or full disk (fixes #95).
+- **Scarlet/Violet Tera Raids, served battle**: with the Tera Raid battle server plugin 1.0.0 (Plugins, Browse), the app
+  hosts the whole raid. The console, your Pokemon and two trainers fight one battle, with the same boss and
+  the same HP, through the shield, revives and cheers to the capture and its rewards. Host it from the tool "Tera
+  Raid (served battle)". One console at a time can play.
+- **For plugin authors**: plugin API 1.15. A battle server can choose the moves of the Pokemon the app plays.
+- **Documentation**: the protocol pages describe how Tera Raid battles work in full, and state facts only.
 
-The radio firmware is now 1.15.0; the controller firmware stays at 1.3.0.
+The radio firmware stays at 1.15.0 and the controller firmware at 1.3.0.
 
 pokeldn is an unofficial fan project, not affiliated with Nintendo or The Pokemon Company. It is not
 meant for commercial or promotional use; see the License section of the README.
