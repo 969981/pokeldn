@@ -459,7 +459,7 @@ def test_a_pokemon_file_shows_its_own_species_and_shininess(monkeypatch, form):
     asyncio.run(picker._use_file(None))
     assert shown == [(6, True, form)]
     # The form shows beside the species, not among the options folded under it.
-    assert picker.options.chosen["form"] == form and picker.options.label.value == "Default"
+    assert picker.options.chosen["form"] == form and picker.options.label.value == ""
     assert (saved[-1]["species"], saved[-1]["shiny"], picker.species.value, picker.shiny.value) == (6, True, "6", True)
 
 
@@ -518,7 +518,7 @@ def test_ribbons_marked_before_a_build_are_worn_after_every_build_and_a_refused_
 
 
 @pytest.mark.parametrize("assembler", [True, False])   # a computer without the Arm toolchain sees the install hint
-@pytest.mark.parametrize("key", ["frlg-gift", "swsh-gift"])
+@pytest.mark.parametrize("key", ["frlg-gift", "frlg-mods", "swsh-gift"])
 def test_the_gift_builder_renders_every_mode_and_kind_and_exports_what_it_shows(tmp_path, monkeypatch, key,
                                                                                 assembler):
     import asyncio
@@ -559,7 +559,7 @@ def test_the_gift_builder_renders_every_mode_and_kind_and_exports_what_it_shows(
         return next(iter(gift.variants))
 
     builder.select_native_build = select_native_build
-    for mode, *_ in gift_builder.modes(gift_builder.GAMES[key]):
+    for mode, *_ in gift_builder.modes(gift_builder.GAMES[key], key):
         builder.value["mode"] = mode
         assert len(builder.cards()) == 2
     if key == "swsh-gift":
@@ -569,12 +569,14 @@ def test_the_gift_builder_renders_every_mode_and_kind_and_exports_what_it_shows(
             builder.cards()
             assert builder.status.color != view_module.t.RED, (event["key"], builder.status.value)
     builder.value["mode"] = "preset"
-    for preset in module.PRESETS:
+    for preset in gift_builder.presets(key):
         builder.value["preset"] = preset.key
         builder.cards()
         for member in getattr(preset, "members", ()):   # every boost ticked: refused, still drawn
             builder.value["options"][preset.key]["on"].append(member.key)
             builder.cards()
+    if key == "frlg-mods":
+        return
     builder.value["mode"] = "build"
     for kind, *_ in module.KINDS:
         builder.state["kind"] = kind
@@ -963,6 +965,7 @@ def test_a_trainer_per_game_edits_only_the_chosen_games_trainer(tmp_path, monkey
         while stack:
             control = stack.pop(0)
             if isinstance(control, ft.Column) and len(control.controls) == 2 \
+                    and isinstance(control.controls[0], ft.Text) \
                     and isinstance(control.controls[1], (ft.TextField, ft.Dropdown)):
                 found[control.controls[0].value] = control.controls[1]
             stack += [c for c in (getattr(control, "controls", None) or [getattr(control, "content", None)])
@@ -1053,7 +1056,7 @@ def test_the_boost_settings_leave_with_the_last_unticked_boost(monkeypatch):
                 yield from texts(child)
 
     monkeypatch.setattr(pokemon.NamePicker, "_load", lambda self: None)
-    tool = next(tool for game in GAMES for tool in game.tools if tool.key == "frlg-gift")
+    tool = next(tool for game in GAMES for tool in game.tools if tool.key == "frlg-mods")
     field = next(field for field in tool.fields if field.kind == "builder")
     view = SimpleNamespace(tool=tool, values={}, extra={}, sprite_pool=SpritePool(OFFLINE),
                            app=SimpleNamespace(settings=Settings(), picker=None, ui=lambda f: None))
@@ -1061,8 +1064,9 @@ def test_the_boost_settings_leave_with_the_last_unticked_boost(monkeypatch):
     builder = view_module.GiftBuilder(view, field)
     builder.commit = lambda rebuild=False: None
     builder.value["mode"] = "preset"
-    preset = next(p for p in gift_builder.module(gift_builder.GAMES["frlg-gift"]).PRESETS if hasattr(p, "members"))
+    preset = next(p for p in gift_builder.module(gift_builder.GAMES["frlg-mods"]).PRESETS if hasattr(p, "members"))
     member = preset.members[0]
+    builder.value["options"][preset.key] = {"on": []}
     builder._toggle(preset, member.key)
     assert frlg_builder.KEEP.label in texts(builder.presets())
     builder._toggle(preset, member.key)
@@ -1091,6 +1095,8 @@ def test_gift_presets_show_the_pokemon_species_and_still_select_it(monkeypatch, 
     builder = view_module.GiftBuilder.__new__(view_module.GiftBuilder)
     builder.app, builder.sprites = None, SpritePool(OFFLINE)
     builder.game, builder.module = game, gift_builder.module(game)
+    builder.tool, builder.games = SimpleNamespace(key=f"{game}-gift"), SimpleNamespace()
+    builder.actions, builder.save_button, builder.keep_button = ft.Row(), ft.Container(), ft.Container()
     builder.value = gift_builder.normalized(game, {})
     builder.commit = lambda rebuild=False: None
     preset = builder.module.PRESET[key]
@@ -1669,7 +1675,7 @@ def test_the_raid_card_lists_its_scripted_actions_after_its_rewards(monkeypatch)
     picker.context = lambda: raid_search.contexts(event=raid_event.Event(
         1, "", (no_actions,), event.fixed, event.lottery, event.dens))[0]
     picker._show("00000001", update=False)
-    assert texts()[-1] == "No scripted actions."
+    assert "Scripted actions" not in texts()
 
 
 GIFT_EVENTS = [
@@ -2549,6 +2555,7 @@ def test_a_gts_redraw_keeps_every_sprite_it_already_sent(monkeypatch):
     for name in ("status", "heading", "note"):
         setattr(view, name, ft.Text(""))
     view.grid, view.mine, view.detail = ft.Row(), ft.Column(), ft.Column()
+    view.mine_box = ft.Container()
     monkeypatch.setattr(view_gts.GtsView, "client", property(lambda self: client))
     view.render()
     first, tiles = len(made), list(view.grid.controls)

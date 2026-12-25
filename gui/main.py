@@ -142,12 +142,13 @@ def main(page: ft.Page) -> None:
             width=56, padding=ft.Padding(0, 8, 0, 7), border_radius=12,
             bgcolor=ft.Colors.with_opacity(0.12, t.RED) if active else None,
             on_click=lambda e, k=key: navigate(k),
-            tooltip=tr('main.plugin_updates_1cc5ea', 'Plugin updates') if key == "plugins" and app.plugin_updates else label))
+            tooltip=tr('main.plugin_updates_1cc5ea', 'Plugin updates') if key == "plugins" and app.plugin_updates else None))
 
     def render_rail() -> None:
         fresh = [UPDATE] * bool(app.update and not (ANDROID or IOS))
         if t.compact:
-            tabs.controls = [item(p) for p in (*PAGES, *fresh, PLUGINS, SETTINGS)]
+            # Seven tabs are what a phone fits: Docs opens from the book button of a page and from Settings.
+            tabs.controls = [item(p) for p in (*(p for p in PAGES if p[0] != "docs"), *fresh, PLUGINS, SETTINGS)]
             return
         rail.controls = [item(p) for p in PAGES]
         bottom.controls = [item(p) for p in (*fresh, PLUGINS, SETTINGS)]

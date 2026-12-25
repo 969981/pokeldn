@@ -30,12 +30,16 @@ def value_of(field: Field, values: dict):
 
 def steps(tool: Tool, values: dict) -> list[str]:
     """The tool's console steps as its fields stand: a (step, (flag, value)) only while that field
-    has that value."""
+    has that value; a gift builder's value is its tab."""
     shown = []
     for step in tool.steps:
         if isinstance(step, tuple):
             step, (flag, wanted) = step
-            if str(value_of(next(f for f in tool.fields if f.key == flag), values)) != wanted:
+            field = next(f for f in tool.fields if f.key == flag)
+            value = value_of(field, values)
+            if field.kind == "builder":
+                value = gift_builder.for_tool(tool.key, value)["mode"]
+            if str(value) != wanted:
                 continue
         shown.append(step)
     return shown
@@ -62,6 +66,10 @@ def raid_pokemon_level(values: dict) -> int:
 
 
 def applies(field: Field, tool: Tool, values: dict) -> bool:
+    if field.key == "--save-to-board" and tool.key == "frlg-mods":      # a mod is a session of its own, not a gift
+        builder = next(f for f in tool.fields if f.kind == "builder")
+        if gift_builder.normalized("frlg", value_of(builder, values) or {"mode": "mod"})["mode"] == "mod":
+            return False
     if field.unless:
         source = next(f for f in tool.fields if f.key == field.unless)
         if value_of(source, values):
@@ -439,7 +447,8 @@ def missing_offer(tool: Tool, values: dict) -> str:
             if not path or not os.path.isfile(path):
                 return (tr("command.choose_gift", "Choose the Mystery Gift Pokemon first.") if field.events else
                         tr("command.build_offer_n", "Build the Pokemon to offer for trade {n} first.", n=n) if many else
-                        tr("command.build_offer", "Build the Pokemon to offer first."))
+                        tr("command.build_offer", "Build the Pokemon to offer first.") if field.queued else
+                        tr("command.build_field", "{label}: pick a species, then press Build.", label=field.label))
             if entry.get("legal") is False and not pokemon.SERVICE.allow_illegal:
                 return (tr("command.offer_illegal_n", "The Pokemon for trade {n} is not legal.", n=n) if many else
                         tr("command.offer_illegal", "The Pokemon is not legal."))

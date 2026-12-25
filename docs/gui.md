@@ -11,12 +11,12 @@ radio firmware for ESP32, ESP32-S2, ESP32-S3, ESP32-C3 and ESP32-C6. The user su
    chip's bundled image; an image from a file is checked against the chip. S3, C3 and C6 connect
    through native USB Serial/JTAG, the S2 through native USB CDC.
 3. Choose a game and a tool, prepare a Pokemon or a file, follow the console steps and press Start.
-   Received Pokemon go to the Settings folder, opened by the button beside Output.
+   Received Pokemon go to the Settings folder, opened by the folder button in the Session panel's header.
 
 Every trade tool's Pokemon to offer may be left empty: Start has PKHeX build a random legal Pokemon
 of that game for your trainer (`command.prepare`), new at each run.
 
-Mystery Gift tools share one builder (preset, build your own, `.pokegift`, `.wc8` on Sword/Shield).
+Mystery Gift tools share one builder (ready gifts, a form, kept `.pokegift`, `.wc3` or `.wc8` files).
 Save gift file exports without a board as `.pokegift`, `.wc3` or `.wc8`
 ([Mystery Gift files](gifts.md#desktop-app)).
 
@@ -37,7 +37,7 @@ plugged in, the firmware from the Board page, or nothing. Phones set the board u
 
 A keys file is usable when it holds every entry the radio's key derivation reads (`ldn.KEYS_NEEDED`):
 `aes_kek_generation_source`, `aes_key_generation_source`, `master_key_00` (LDN protocol 1) and
-`master_key_12` (protocol 3). Settings, the Games page checklist and Start name the missing ones.
+`master_key_12` (protocol 3). Settings, the Session panel and Start name the missing ones.
 `ldn.load_keys` skips a line that is not a 16- or 32-byte key, such as a comment.
 
 ### Damaged settings
@@ -95,19 +95,19 @@ live, and back when widened; a desktop window keeps its title bar row above the 
 ## Phones
 
 Below 760 points wide, pages sit in a bottom tab bar and panels show one at a time on a switcher
-(Games, Options, Session). Android and iOS have no Control or Update page. A card with text and
+(Games, Options, Session). Docs has no tab: a page's book button and Documentation in Settings open it. Android and iOS have no Control or Update page. A card with text and
 buttons (`gui/theme.py` `text_row`) puts its buttons under the text, and the Bank's sort and filter
 menus take a row each; a view whose layout depends on the width re-renders in `relayout()` when the
 window crosses 760.
 
 ## The Games page
 
-A game's list shows one row per activity: Trade, Mystery Gift, then each raid kind and the Union
-Circle. The row's ways of running it are buttons above its options, one line per choice:
+A game's list shows one row per activity: Trade, Mystery Gift, [Mods](frlg_mods.md) and Your save on
+FireRed/LeafGreen, then each raid kind and the Union Circle. The row's ways of running it are buttons above its options, one line per choice:
 
 | choice | buttons | shown on |
 |---|---|---|
-| pokeldn | Hosts (your console joins), Joins (your console hosts) | Trade on a board or LAN, raids, Dynamax Adventure |
+| Who hosts | pokeldn (your console joins), Console (pokeldn joins) | Trade on a board or LAN, raids, Dynamax Adventure |
 | Connection | Board, Wi-Fi with no board, Online | Trade; Wi-Fi only on Sword/Shield |
 | Mode | Quests, Encounters | Union Circle |
 
@@ -188,7 +188,7 @@ found, Find mine asks for a trade.
 edited one game at a time; only that game's ID format is shown. A game never edited keeps the shared
 trainer, and a customized game can be reset back to the shared trainer with **Reset to shared**. A game sold as two versions lists each version (FireRed and LeafGreen, Sword and Shield, and the
 rest), so two saves of one game keep their own trainers; a version never edited keeps its game's trainer.
-When the two versions differ, that game's tools show Your game beside Hosts and Joins, and a run uses the
+When the two versions differ, that game's tools show Your game beside Who hosts, and a run uses the
 picked version's trainer. A tool whose launcher takes `--version` (FireRed and LeafGreen Trade (Host) and
 Mystery Gift) always shows Your game, its only version picker: the pick is that launcher's `--version`, the
 builder's version and its encounters, and Deoxys's sprite, and it holds for every tool of the game. `settings.json` holds the switch as `per_game_trainer`, the values as
@@ -264,7 +264,7 @@ stays.
 
 ## Your saves
 
-The FireRed/LeafGreen Mystery Gift tool's Your save tab backs up or restores the console's save
+The FireRed/LeafGreen Your save page backs up or restores the console's save
 ([Save backup and restore](frlg_gift.md#save-backup-and-restore)). Saves live in
 `Documents/pokeldn/Saves` (`pokeldn.app.saves`; inside `POKELDN_DATA` when set), a `.sav` and a
 `.json` each.
@@ -363,7 +363,7 @@ is enabled.
 ### Trade identity
 
 Trades preserve the offered Pokémon's PID and Encryption Constant by default. For repeat trades
-that need fresh values, enable **New PID each run** under **All options**. Banked Pokémon and
+that need fresh values, enable **New PID each run** in the **Advanced** tab. Banked Pokémon and
 records with a HOME tracker keep their original values, as do records whose legality depends on them.
 
 ### The HOME tracker setting
@@ -479,6 +479,8 @@ answers or Stop looking.
 | Record into the macro | each press becomes a step with hold time and pause |
 | macro editor | buttons, sticks, waits, nested repeats; Run once and Loop parts |
 | Play on the board | the board plays the macro on its own clock |
+| Let Pokémon Automation use the board | Computer Control's programs press the board's buttons ([Pokemon Automation](hardware_pad.md#pokemon-automation)) |
+| Import | `.pokemacro` files, and Pokémon Automation recordings and tables (`.json`) |
 
 Macros are `.pokemacro` files in `Documents/pokeldn/Macros`
 ([Controller board, Macros](hardware_pad.md#macros)). The page talks to `pokeldn.pad.service` on
@@ -634,7 +636,7 @@ cancels the wait; Start or picking another tool does too.
 
 The field at the top of Settings shows only the cards whose title or description holds the typed
 text, ignoring case, each under its section heading. A search also covers the advanced settings while
-they are hidden. A game tool's All options tab has its own search over its options.
+they are hidden. A game tool's Advanced tab has its own search over its options.
 
 ## Keyboard shortcuts
 
@@ -689,7 +691,8 @@ PID the save already holds. A Pokemon from a file is copied byte for byte.
 |---|---|
 | a trade's Pokemon | a Pokemon file or Showdown `.txt`; extras fill the next trades |
 | Add a trade | one trade per file |
-| a Gift card | `.pokegift`, `.wc8`, `.wc3` |
+| the Mystery Gift card | `.pokegift`, `.wc8`, `.wc3`, kept in My gifts |
+| the Mods gallery | `.pokemod` |
 | Board Firmware card | a pokeldn `.bin` |
 | any path field | the file, or its folder |
 
