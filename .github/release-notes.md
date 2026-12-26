@@ -1,12 +1,21 @@
-# pokeldn 0.78.2
+# pokeldn 0.80.0
 
 This desktop app trades with seven Pokemon game families on a Switch or Switch 2
 through an ESP32 radio connected by USB. Nothing is installed on the console.
 
 ## What is new
 
-- **Plugins on Windows** now displays the USB Wi-Fi adapter picker correctly. In narrow windows,
-  the USB ID field sits on its own line so the picker has room.
+- **Safer plugins**: a running plugin can no longer change another plugin, add files that start with your
+  computer, or replace pokeldn's settings or update. The install screen spots more hidden code and names
+  the sign-in and autostart files a plugin mentions.
+- **Plugin sources**: a plugin from the built-in source installs only if its author's key signed it.
+- **Safer mods**: a FireRed/LeafGreen mod that seems to write to the save memory itself shows a red warning, and an
+  update by another author says so.
+- **Mods page**: the list is more compact.
+- **Poke Ball icons** are redrawn for FireRed/LeafGreen, Ruby/Sapphire/Emerald, Sword/Shield, Brilliant
+  Diamond/Shining Pearl and Scarlet/Violet.
+
+These checks are not a sandbox. Install only plugins and mods you trust.
 
 The radio firmware stays at 1.16.0 and the controller firmware at 1.3.0.
 
