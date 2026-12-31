@@ -738,41 +738,10 @@ newest release with `SHA256SUMS` and writes them only when all match.
 
 ## Build a desktop app
 
-With ESP-IDF v6.1 active, build each image into `gui/firmware`, then pack:
+With ESP-IDF v6.1 active, build the firmware images into `gui/firmware`, then pack:
 
 ```sh
-mkdir -p gui/firmware
-OUT="$PWD/gui/firmware"
-cd firmware/esp32
-for t in esp32:radio esp32s2:radio-s2 esp32s3:radio-s3 esp32c3:radio-c3 esp32c6:radio-c6; do
-  chip=${t%%:*}; name=${t#*:}
-  idf.py -B build/$chip -D SDKCONFIG="$PWD/build/$chip/sdkconfig" set-target $chip
-  idf.py -B build/$chip -D SDKCONFIG="$PWD/build/$chip/sdkconfig" build
-  idf.py -B build/$chip merge-bin -o "$OUT/pokeldn-$name.bin"
-done
-export POKELDN_BLE=1   # Bluetooth images for the iOS app (hardware_esp32.md, Bluetooth)
-DEF="sdkconfig.defaults;sdkconfig.defaults.ble"
-for t in esp32:ble esp32c6:ble-c6; do
-  chip=${t%%:*}; name=${t#*:}
-  idf.py -B build/$name -D SDKCONFIG="$PWD/build/$name/sdkconfig" -D SDKCONFIG_DEFAULTS="$DEF" set-target $chip
-  idf.py -B build/$name -D SDKCONFIG="$PWD/build/$name/sdkconfig" -D SDKCONFIG_DEFAULTS="$DEF" build
-  idf.py -B build/$name merge-bin -o "$OUT/pokeldn-radio-$name.bin"
-done
-unset POKELDN_BLE
-for t in esp32:E32R40T esp32:IDEASPARK19 esp32s3:SZPI esp32s3:STICKS3; do   # the colour screen boards (hardware_esp32.md, The screen)
-  chip=${t%%:*}; name=$(echo ${t#*:} | tr A-Z a-z)
-  POKELDN_DISPLAY=${t#*:} idf.py -B build/$name -D SDKCONFIG="$PWD/build/$name/sdkconfig" set-target $chip
-  POKELDN_DISPLAY=${t#*:} idf.py -B build/$name -D SDKCONFIG="$PWD/build/$name/sdkconfig" build
-  idf.py -B build/$name merge-bin -o "$OUT/pokeldn-radio-$name.bin"
-done
-cd ../pad
-for t in esp32:pad esp32s3:pad-s3; do
-  chip=${t%%:*}; name=${t#*:}
-  idf.py -B build/$chip -D SDKCONFIG="$PWD/build/$chip/sdkconfig" set-target $chip
-  idf.py -B build/$chip -D SDKCONFIG="$PWD/build/$chip/sdkconfig" build
-  idf.py -B build/$chip merge-bin -o "$OUT/pokeldn-$name.bin"
-done
-cd ../..
+scripts/build_firmware.sh         # or the images named: radio-s3, radio-ble, pad-s3...
 python scripts/build_client.py
 python scripts/build_unicorn.py   # needs CMake
 python scripts/pack_app.py
@@ -780,8 +749,10 @@ python scripts/pack_app.py
 
 The frozen app check verifies every image, the `flet_drop` client and Unicorn are bundled. The
 version is `pokeldn.__version__`, bumped with `.github/release-notes.md`, whose first line must be
-`# pokeldn X.Y.Z` (`tests/test_release.py`). A `v*` tag publishes the files the release notes list and `SHA256SUMS`; only
-hyphenated tags are pre-releases.
+`# pokeldn X.Y.Z` (`tests/test_release.py`). A `v*` tag publishes the files the release notes list and `SHA256SUMS`
+once Check passes on its commit; only hyphenated tags are pre-releases. The run takes the firmware, the
+Flet client and Unicorn from the caches main fills when their sources change, and builds what is
+missing. When GitHub has no arm64 Mac free the two jobs on it fail after 15 minutes: re-run the failed jobs.
 
 The apps are one-folder PyInstaller builds (`pokeldn.app`; a `pokeldn` folder with `_internal`
 elsewhere): on an M4 the Games page opens in 0.7 s and a run starts in 0.08 s. `scripts/pack_app.py`
