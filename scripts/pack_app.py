@@ -102,6 +102,8 @@ PLUGIN_STDLIB = ("cmath", "cmd", "code", "codeop", "dbm", "filecmp", "fileinput"
 # docs/plugins.md, What a plugin can import: shipped whole, not only what pokeldn imports. flet, bleak
 # and unicorn are collected below on their own terms.
 PLUGIN_PACKAGES = ("trio", "Crypto", "zstandard", "serial", "websockets", "certifi")
+# attrs, which trio needs, imports its submodules on first use, where PyInstaller cannot see them.
+LAZY_PACKAGES = ("attr", "attrs")
 
 
 def plugin_stdlib() -> list[str]:
@@ -229,7 +231,7 @@ def main() -> int:
                        *console, *onedir,
                        *[f"--hidden-import={s}" for s in scripts],
                        *[f"--collect-submodules={m}" for m in plugin_stdlib()],
-                       *[f"--collect-submodules={m}" for m in PLUGIN_PACKAGES],
+                       *[f"--collect-submodules={m}" for m in (*PLUGIN_PACKAGES, *LAZY_PACKAGES)],
                        "--collect-binaries=Crypto", "--collect-data=certifi", "--copy-metadata=websockets",
                        *[f"--exclude-module={m}" for m in platform_excludes()],
                        "--collect-submodules=esptool", "--collect-data=esptool",
@@ -270,9 +272,11 @@ def main() -> int:
             shutil.copy2(expected / "Contents/MacOS/pokeldn", helper)
             (helpers / "_internal").symlink_to("../Frameworks")
             subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(expected)], check=True)
-            subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", "pokeldn-bluetooth", str(helper)],
-                           check=True)
-            subprocess.run(["codesign", "--force", "--sign", "-", str(expected)], check=True)
+            # macOS keeps a privacy permission for the code meeting the requirement it was granted to. An ad-hoc
+            # signature's own names one build's hash, so each update would ask again for Documents, Downloads and Bluetooth.
+            for path, identifier in ((helper, "pokeldn-bluetooth"), (expected, info["CFBundleIdentifier"])):
+                subprocess.run(["codesign", "--force", "--sign", "-", "--identifier", identifier, "--requirements",
+                                f'=designated => identifier "{identifier}"', str(path)], check=True)
         if result == 0 and sys.platform == "win32":
             clear_cfg(expected / "pokeldn.exe")
             mark_windowed(expected)

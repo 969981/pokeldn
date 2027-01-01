@@ -426,7 +426,8 @@ keeps listings offering a shiny; My bank can answer keeps those a legal, unqueue
 answers. The listings sort newest first, by end date, by Pokedex number or by level. A shiny Pokemon,
 offered, asked for or picked to deposit, carries sparkles. Deposit takes a legal,
 unqueued banked Pokemon, held in `Documents/pokeldn/GTS` while listed, and asks for up to three
-species, each optionally shiny, under one level range. The app answers offers whenever it runs
+species, each optionally shiny, under one level range. Take it back, on a waiting offer, returns its
+Pokemon to the bank. The app answers offers whenever it runs
 ([The GTS](online.md#the-gts)).
 
 ## Boards and firmware
@@ -684,6 +685,11 @@ Windows versions before 0.34.0 may need a manual download for installs on a seco
 Versions through 0.66.8 may need one when the install folder also contains personal files.
 Whether macOS asks for App Management permission in `/Applications` is unmeasured.
 
+macOS ties a privacy permission (Documents, Downloads, Bluetooth) to the app's designated requirement
+([TN3127](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements)).
+`scripts/pack_app.py` sets it to the bundle identifier, so an update keeps what was granted. Another program
+signed with that identifier would meet it too; only a Developer ID certificate rules that out.
+
 ## Duplicating a trade
 
 A trade's copy button inserts the same Pokemon as the next trade. A built Pokemon is built again from
@@ -752,7 +758,11 @@ version is `pokeldn.__version__`, bumped with `.github/release-notes.md`, whose 
 `# pokeldn X.Y.Z` (`tests/test_release.py`). A `v*` tag publishes the files the release notes list and `SHA256SUMS`
 once Check passes on its commit; only hyphenated tags are pre-releases. The run takes the firmware, the
 Flet client and Unicorn from the caches main fills when their sources change, and builds what is
-missing. When GitHub has no arm64 Mac free the two jobs on it fail after 15 minutes: re-run the failed jobs.
+missing. GitHub rarely has an arm64 Mac free: build `pokeldn-macos-arm64.zip` and
+`pokeldn-ios.ipa` on an Apple silicon Mac from a fresh clone of the tag, with the steps of the `app` and `ios` jobs.
+Cancel the run once its other files are downloaded, then publish all of them with the commands of its last step.
+`scripts/local_macos_runner.sh` runs the two jobs on the Mac instead, but SignPath then refuses the run and the
+Windows app ships unsigned.
 
 The apps are one-folder PyInstaller builds (`pokeldn.app`; a `pokeldn` folder with `_internal`
 elsewhere): on an M4 the Games page opens in 0.7 s and a run starts in 0.08 s. `scripts/pack_app.py`
